@@ -1,17 +1,21 @@
 # 구독 해지 실험 웹사이트 (StreamOn · 5조)
 
 「구독 해지 실험 UI 제작 기획안」 9.2의 화면과 「설문 문항 최종」의 문항을 하나의 웹페이지로 구현했다.
-서버나 설치 없이 실험용 PC의 Chrome에서 바로 실행한다.
+실험은 진행자가 있는 대면 방식으로, 실험 PC(Chrome)에서 진행한다.
 
 ## 실행
 
-```bash
-cd web
-python3 -m http.server 8000     # 이후 Chrome에서 http://localhost:8000 접속
-```
+- **본실험:** Chrome에서 **https://sws0230.github.io/HAS/** 를 연다(GitHub Pages). 처음 한 번은 `apps-script/SETUP.md`대로 Google 시트와 백업 폴더를 연결한다.
+- **로컬 시험:** `cd web && python3 -m http.server 8000` 실행 후 http://localhost:8000
 
-`index.html`을 더블클릭해도 동작한다. 다만 저장소(localStorage)가 주소별로 따로 잡히므로, **실험 내내 같은 방식·같은 주소로 열어야 한다.**
-실험 PC에서는 Chrome을 전체 화면(F11)으로 쓰고, 해상도는 1440×900 이상을 권장한다.
+브라우저 저장소(localStorage)는 주소마다 따로 잡힌다. **실험 내내 같은 주소로 열어야 한다.**
+Chrome을 전체 화면(F11)으로 쓰고, 해상도는 1440×900 이상을 권장한다.
+백업 폴더 기능(File System Access)은 Chrome·Edge에서만 동작한다.
+
+## 배포 (GitHub Pages)
+
+`web/`을 고쳐 커밋한 뒤 레포 최상단에서 `./scripts/deploy-pages.sh`를 실행한다. `web/`의 커밋된 내용이 `gh-pages` 브랜치로 올라가고, 1~2분 뒤 사이트에 반영된다.
+레포가 공개 상태라 사이트도 공개다. 시트 주소와 저장 키는 코드에 넣지 않고 진행자 화면에서 입력한다.
 
 ## 진행 흐름
 
@@ -24,7 +28,7 @@ python3 -m http.server 8000     # 이후 Chrome에서 http://localhost:8000 접�
 | 과업 ×4 | 과업 안내 → 홈에서 시작 → 해지 완료 → '홈으로' | 시간, 화면별 체류, 클릭, 되돌아가기, 탐색 행동 |
 | 조건 직후 설문 ×4 | S1·S2 → U1·U2 → D1(실제 본 화면 캡처만)·D2. 앞 페이지로 돌아갈 수 없음, 정답 미공개 | 응답, 정답 여부 |
 | 최종 설문 | N1~N3 (사유 선택·유지 대안·재확인 캡처), N4(선택) | 응답 |
-| 종료 | 참가자 JSON + trials CSV 자동 다운로드 | — |
+| 종료 | 저장 확인 후 진행자에게 넘김 (백업 폴더 저장이 안 됐을 때만 JSON + trials CSV 내려받기) | — |
 
 ## 과업 설정 (모든 조건 공통)
 
@@ -56,13 +60,21 @@ python3 -m http.server 8000     # 이후 Chrome에서 http://localhost:8000 접�
 - `U1_correct`, `U2_correct`: 이해도 정답 여부(1/0). `U1_order`: 그 시행에서 보여 준 날짜 선택지 순서(시행마다 무작위, '잘 모르겠다'는 항상 마지막)
 - `restarts`: 과업이 중단된 뒤 이어하기로 다시 시작한 횟수 (분석 시 확인)
 
-## 데이터 내보내기
+## 데이터 저장
 
-진행자 화면 → `trials.csv`(참가자×시행 1행, 분석용), `participants.csv`(사전·최종 설문), `events.csv`(모든 클릭·화면 이벤트), `전체 JSON`(백업).
-CSV는 Excel에서 한글이 깨지지 않게 BOM을 넣었다.
+단계마다(사전 설문, 각 과업 종료, 각 조건 직후 설문, 최종 설문, 중단) 아래 순서로 저장한다.
 
-> 기록은 그 브라우저에만 저장된다. **매 참가자 후 내보내기로 백업**하고, 브라우저 기록 삭제나 시크릿 창을 쓰지 않는다.
-> PC 여러 대를 쓰면 자동 배정이 PC마다 따로 돌아가므로 순서를 수동으로 지정하고, `config.js`의 `REMOTE_ENDPOINT`(Google Apps Script 등)로 원격 백업을 켤 수 있다.
+1. **브라우저(localStorage):** 항상 먼저 저장한다. 아래 두 곳으로 다시 보낼 때의 출발점이다.
+2. **백업 폴더(실험 PC):** `코드_세션ID_session.json`, `코드_세션ID_trials.csv`를 덮어쓴다.
+3. **Google 시트(주 저장소):** `sessions`·`participants`·`trials`·`events` 탭과 Drive 원본 JSON. 시트가 돌려준 저장 행 수가 보낸 수와 같을 때만 '✓'로 표시한다. 실패하면 30초마다, 그리고 네트워크가 돌아오면 다시 보낸다.
+
+진행자 화면의 '저장' 열에서 참가자마다 시트와 폴더의 마지막 저장 시각을 확인한다. 두 곳 모두 '✓'인지 확인한 뒤 다음 참가자를 시작한다.
+같은 참가자 코드가 다른 세션에서 이미 시트에 있으면 '코드 중복'으로 표시한다(PC 여러 대에서 코드가 겹친 경우).
+
+진행자 화면의 내보내기(`trials.csv`, `participants.csv`, `events.csv`, `전체 JSON`)도 그대로 쓸 수 있다. CSV에는 Excel용 BOM을 넣었다.
+여러 참가자의 JSON은 `python3 analysis/merge_sessions.py`로 합친다(레포 최상단 기준, 입력 `data/raw/`).
+
+> 브라우저 기록 삭제나 시크릿 창을 쓰지 않는다. PC를 여러 대 쓰면 자동 순서 배정이 PC마다 따로 돌아가므로 순서를 수동으로 지정한다.
 
 ## 진행자 단축키
 
@@ -77,4 +89,6 @@ CSV는 Excel에서 한글이 깨지지 않게 BOM을 넣었다.
 | `NUMBER_SETS`, `NUMBER_SET_MODE` | 시행별 4세트 | 과업마다 계정(결제일·가입일·이메일)을 바꿔 정답 암기를 막음 |
 | `BASE_DATE` | `null`(실험 당일) | 날짜 기준일 고정 |
 | `SERVICE` | 스탠다드 13,500원 등 | 기획안 9.2 표기값(이메일·가입일은 `NUMBER_SETS`에서) |
-| `PRACTICE`, `AUTO_DOWNLOAD_ON_FINISH`, `REMOTE_ENDPOINT` | | |
+| `AUTO_DOWNLOAD_ON_FINISH` | `'fallback'` | 종료 시 파일 내려받기. 백업 폴더 저장이 안 됐을 때만(`'fallback'`), 항상(`true`), 안 함(`false`) |
+| `SHEETS_ENDPOINT` | `''` | 시트 웹앱 주소 기본값. 보통 비워 두고 진행자 화면에서 입력 |
+| `PRACTICE` | `true` | 설문 조작 연습 화면 |

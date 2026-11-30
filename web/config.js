@@ -44,11 +44,13 @@ window.STUDY_CONFIG = {
   // 본 과업 전에 설문 조작 연습 화면을 보여줄지 여부
   PRACTICE: true,
 
-  // 참가자 1명이 끝나면 그 참가자 데이터를 자동으로 내려받기 (JSON + trials CSV)
-  AUTO_DOWNLOAD_ON_FINISH: true,
+  // 참가자 1명이 끝났을 때 데이터 파일(JSON + trials CSV) 내려받기
+  // 'fallback' = 백업 폴더 저장이 안 됐을 때만 / true = 항상 / false = 내려받지 않음
+  AUTO_DOWNLOAD_ON_FINISH: 'fallback',
 
-  // (선택) 원격 백업 주소. Google Apps Script 웹앱 URL 등을 넣으면 단계마다 세션 JSON을 POST 한다.
-  REMOTE_ENDPOINT: '',
+  // Google 시트 웹앱 주소(Apps Script /exec). 보통은 비워 두고 진행자 화면의 '데이터 저장'에서 입력한다.
+  // 저장 키는 여기 넣지 않는다(공개 레포). 진행자 화면에서 입력하면 그 브라우저에만 보관된다.
+  SHEETS_ENDPOINT: '',
 
   // 참가자 코드 자동 생성 형식: P01, P02 ...
   CODE_PREFIX: 'P',

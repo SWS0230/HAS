@@ -13,10 +13,11 @@
   const won = (n) => n.toLocaleString('ko-KR') + '원';
 
   /* ───────────────────────── 저장소 ───────────────────────── */
+  const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12));
   function loadDB() {
     try {
       const d = JSON.parse(localStorage.getItem(LS_KEY));
-      if (d && d.sessions) return d;
+      if (d && d.sessions) { Object.values(d.sessions).forEach((s) => { if (!s.sid) s.sid = uid(); }); return d; }
     } catch (e) { /* ignore */ }
     return { sessions: {}, queue: [], seq: 0 };
   }
@@ -25,11 +26,147 @@
     try { localStorage.setItem(LS_KEY, JSON.stringify(DB)); }
     catch (e) { console.error(e); alert('브라우저 저장 공간에 기록하지 못했어요. 진행자 화면에서 데이터를 바로 내보내 주세요.'); }
   }
-  function remoteBackup(session, reason) {
-    if (!CFG.REMOTE_ENDPOINT || !session || session.preview) return;
+
+  /* ───────────── 저장 ①: Google 시트 (주 저장소, 저장 확인 응답을 받음) ───────────── */
+  // 시트 주소와 저장 키는 진행자 화면에서 입력하고 이 브라우저에만 보관한다(공개 레포에 올리지 않기 위해).
+  const SYNC_LS = 'streamon_cancel_sync_v1';
+  function syncSettings() { try { return JSON.parse(localStorage.getItem(SYNC_LS)) || {}; } catch (e) { return {}; } }
+  function setSyncSettings(o) { try { localStorage.setItem(SYNC_LS, JSON.stringify({ ...syncSettings(), ...o })); } catch (e) { /* ignore */ } }
+  const sheetsEndpoint = () => (syncSettings().endpoint || CFG.SHEETS_ENDPOINT || '').trim();
+  const sheetsKey = () => (syncSettings().key || '').trim();
+  const sheetsOn = () => !!(sheetsEndpoint() && sheetsKey());
+
+  async function postSheets(body, timeoutMs = 30000) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
     try {
-      fetch(CFG.REMOTE_ENDPOINT, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ study: CFG.STUDY_ID, reason, session }) });
-    } catch (e) { console.warn('remote backup failed', e); }
+      // 헤더를 붙이지 않으면 text/plain 단순 요청이 되어 사전 요청(preflight) 없이 Apps Script에 닿고, 응답(JSON)도 읽을 수 있다.
+      const res = await fetch(sheetsEndpoint(), { method: 'POST', body: JSON.stringify(body), signal: ctl.signal, redirect: 'follow' });
+      const text = await res.text();
+      let j;
+      try { j = JSON.parse(text); } catch (e) { throw new Error(`응답을 읽을 수 없어요 (HTTP ${res.status}). 웹앱 배포 설정을 확인해 주세요.`); }
+      if (!j.ok) throw new Error({ bad_key: '저장 키가 맞지 않아요', busy: '시트가 다른 저장을 처리 중이에요' }[j.error] || j.error || '저장 실패');
+      return j;
+    } catch (e) {
+      if (e.name === 'AbortError') throw new Error('응답 시간 초과');
+      if (e instanceof TypeError) throw new Error('네트워크 연결 오류');
+      throw e;
+    } finally { clearTimeout(timer); }
+  }
+  function sheetsPayload(s) {
+    const participant = participantRows([s])[0];
+    const trials = trialRows([s]);
+    const events = eventRows([s]);
+    const meta = {
+      code: s.code, order: s.order, order_seq: (s.orderSeq || []).map((c) => 'C' + c).join('-'), status: s.status, stage: s.stage,
+      created_at: s.createdAt, completed_at: s.completedAt || '', rev: s.rev || 0, reason: (s.sync && s.sync.reason) || '',
+      trials_done: s.trials.filter((t) => t.survey).length, restarts: (s.restartLog || []).length, client_viewport: s.client ? s.client.viewport : '', sent_at: new Date().toISOString(),
+    };
+    const { sync, local, ...raw } = s;
+    return { action: 'save', key: sheetsKey(), study: CFG.STUDY_ID, sid: s.sid, code: s.code, rev: s.rev || 0, meta, participant, trials, events, raw: JSON.stringify(raw) };
+  }
+  let syncBusy = false, syncAgain = false;
+  async function flushSync() {
+    if (!sheetsOn()) return;
+    if (syncBusy) { syncAgain = true; return; }
+    syncBusy = true;
+    try {
+      for (const s of Object.values(DB.sessions)) {
+        if (!s.sync || s.sync.okRev === (s.rev || 0)) continue;
+        const payload = sheetsPayload(s);
+        const rev = payload.rev;
+        s.sync.lastTry = new Date().toISOString();
+        try {
+          const j = await postSheets(payload);
+          // 시트가 실제로 저장했다고 답한 행 수가 보낸 행 수와 같을 때만 확인 처리
+          if (j.trials !== payload.trials.length || j.events !== payload.events.length || j.participants !== 1 || !j.raw) {
+            throw new Error(`저장 행 수 불일치 (시행 ${j.trials}/${payload.trials.length}, 이벤트 ${j.events}/${payload.events.length})`);
+          }
+          s.sync = { ...s.sync, okRev: rev, okAt: j.at || new Date().toISOString(), err: '', tries: 0, dupCode: !!j.dupCode };
+        } catch (e) {
+          s.sync = { ...s.sync, err: e.message, tries: (s.sync.tries || 0) + 1 };
+        }
+        saveDB(); refreshStoreCells(s);
+      }
+    } finally {
+      syncBusy = false;
+      if (syncAgain) { syncAgain = false; flushSync(); }
+    }
+  }
+  setInterval(flushSync, 30000);
+  window.addEventListener('online', flushSync);
+
+  /* ───────────── 저장 ②: 이 컴퓨터의 백업 폴더 (File System Access, Chrome) ───────────── */
+  let DIR = null, DIR_PERM = window.showDirectoryPicker ? 'none' : 'unsupported';
+  function idb(mode, fn) {
+    return new Promise((resolve, reject) => {
+      const r = indexedDB.open('streamon_cancel_backup', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onerror = () => reject(r.error);
+      r.onsuccess = () => { const tx = r.result.transaction('kv', mode); const q = fn(tx.objectStore('kv')); tx.oncomplete = () => resolve(q && q.result); tx.onerror = () => reject(tx.error); };
+    });
+  }
+  async function initDir() {
+    if (DIR_PERM === 'unsupported') return;
+    try { DIR = await idb('readonly', (st) => st.get('dir')); DIR_PERM = DIR ? await DIR.queryPermission({ mode: 'readwrite' }) : 'none'; }
+    catch (e) { DIR = null; DIR_PERM = 'none'; }
+  }
+  async function chooseDir() {
+    DIR = await window.showDirectoryPicker({ id: 'streamon-backup', mode: 'readwrite' });
+    await idb('readwrite', (st) => st.put(DIR, 'dir'));
+    DIR_PERM = await DIR.queryPermission({ mode: 'readwrite' });
+    await backupAllLocal();
+  }
+  async function regrantDir() { if (DIR) { DIR_PERM = await DIR.requestPermission({ mode: 'readwrite' }); await backupAllLocal(); } }
+  async function writeFile(name, text) {
+    const fh = await DIR.getFileHandle(name, { create: true });
+    const w = await fh.createWritable(); await w.write(text); await w.close();
+  }
+  async function backupLocal(s) {
+    if (!s || s.preview || !DIR || DIR_PERM !== 'granted') return false;
+    const rev = s.rev || 0;
+    try {
+      const base = `${s.code}_${s.sid.slice(0, 8)}`;
+      const { sync, local, ...raw } = s;
+      await writeFile(base + '_session.json', JSON.stringify(raw, null, 1));
+      await writeFile(base + '_trials.csv', toCSV(trialRows([s])));
+      s.local = { okRev: rev, okAt: new Date().toISOString(), file: base, err: '' };
+    } catch (e) {
+      s.local = { ...(s.local || {}), err: e.message };
+      if (e.name === 'NotAllowedError') DIR_PERM = 'prompt';
+    }
+    saveDB(); refreshStoreCells(s);
+    return !!(s.local && s.local.okRev === rev && !s.local.err);
+  }
+  async function backupAllLocal() { for (const s of Object.values(DB.sessions)) if (!s.local || s.local.okRev !== (s.rev || 0)) await backupLocal(s); }
+
+  /** 단계마다 호출: 브라우저 저장 → 백업 폴더 → Google 시트 순서. 브라우저 저장은 항상 먼저 끝난다. */
+  async function persist(s, reason) {
+    if (!s || s.preview) return { local: false };
+    s.rev = (s.rev || 0) + 1;
+    s.sync = { ...(s.sync || {}), reason };
+    saveDB();
+    const local = await backupLocal(s);
+    flushSync();
+    return { local };
+  }
+  function storeState(s) {
+    const rev = s.rev || 0;
+    const sheet = !sheetsOn() ? 'off' : s.sync && s.sync.okRev === rev ? 'ok' : s.sync && s.sync.err ? 'error' : 'pending';
+    const local = DIR_PERM !== 'granted' && !(s.local && s.local.okRev === rev) ? 'off' : s.local && s.local.okRev === rev ? 'ok' : s.local && s.local.err ? 'error' : 'pending';
+    return { sheet, local };
+  }
+  function storeCellHTML(s) {
+    const st = storeState(s);
+    const t = (iso) => (iso ? new Date(iso).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) : '');
+    const sy = s.sync || {}, lo = s.local || {};
+    const sheet = { ok: () => `<span class="ok">✓ ${t(sy.okAt)}</span>`, pending: () => '<span class="muted">보내는 중</span>', error: () => `<span class="warn" title="${esc(sy.err)}">재시도 대기 · ${esc(sy.err)}</span>`, off: () => '<span class="muted">미설정</span>' }[st.sheet]();
+    const local = { ok: () => `<span class="ok">✓ ${t(lo.okAt)}</span>`, pending: () => '<span class="muted">저장 중</span>', error: () => `<span class="warn" title="${esc(lo.err)}">실패</span>`, off: () => '<span class="muted">미설정</span>' }[st.local]();
+    return `${sheet}${s.sync && s.sync.dupCode ? ' <span class="warn">코드 중복</span>' : ''}<br><small>폴더 ${local}</small>`;
+  }
+  function refreshStoreCells(s) {
+    const el = document.getElementById('store-' + s.sid);
+    if (el) el.innerHTML = storeCellHTML(s);
   }
 
   /* ───────────────────────── 날짜 / 수치 세트 ───────────────────────── */
@@ -217,7 +354,7 @@
         ${kv('이용 가능 기간', `${fmtFull(ctx.set.last)}까지`)}
         ${kv('다음 결제', '없음', `${fmtFull(ctx.set.billing)}에 결제 예정이던 ${won(SVC.price)}이 청구되지 않아요.`)}
       </div>
-      <div class="svc-actions"><button class="svc-btn secondary" data-act="back:${backTo}" data-label="돌아가기 버튼">돌아가기</button><button class="svc-btn primary" data-act="summary-confirm" data-label="해지 완료하기">해지 완료하기</button></div>`, backTo);
+      <div class="svc-actions"><button class="svc-btn secondary" data-act="back:${backTo}" data-label="돌아가기 버튼">돌아가기</button><button class="svc-btn primary" data-act="summary-confirm" data-label="해지하기">해지하기</button></div>`, backTo);
   }
   function pageComplete() {
     return `<div class="svc-flow center">
@@ -414,7 +551,7 @@
     S.stage = 'post';
     const done = { ctx: { cond: RT.cond, set: RT.set, reason: null } };
     RT = null;
-    if (!S.preview) { saveDB(); remoteBackup(S, 'trial_' + curTrial().index); }
+    if (!S.preview) persist(S, 'trial_' + curTrial().index);
     FORM = {};
     VIEW = { stage: 'post', page: 0, ctx: done.ctx };
     render();
@@ -583,10 +720,11 @@
     admin: renderAdmin,
     intro: () => studyShell('안내', '구독 해지 과정 사용 경험 조사', '가상의 동영상 구독 서비스에서 구독을 해지하는 과업을 네 번 수행하고, 과업마다 짧은 설문에 응답해요.',
       `<div class="card"><ul class="plain">
-        <li>약 20~30분이 걸려요.</li>
+        <li>약 15~20분이 걸려요.</li>
         <li>실제 계정이나 결제 정보는 사용하지 않아요. 화면은 모두 연구용으로 만든 가상 서비스예요.</li>
         <li>정답을 맞히는 시험이 아니에요. 평소 서비스를 이용하듯 화면을 읽고 진행해 주세요.</li>
         <li>과업 중 화면 이동과 클릭, 걸린 시간이 자동으로 기록돼요. 이름 등 개인을 알아볼 수 있는 정보는 기록하지 않아요.</li>
+        <li>응답과 기록은 연구팀의 Google 스프레드시트와 진행자 컴퓨터에 저장되고, 연구 목적으로만 사용해요.</li>
         <li>언제든 참여를 그만둘 수 있어요. 그만두고 싶으면 진행자에게 말씀해 주세요.</li>
       </ul></div>`,
       `<button class="btn primary" data-nav="intro-next">동의하고 시작하기</button>`),
@@ -675,6 +813,7 @@
       S.pre = { ...FORM, P1: p1 };
       S.screening = { no_subscription_experience: FORM.P3 === '0' && FORM.P4 === '0' };
       FORM = {};
+      persist(S, 'pre');
       setStage(CFG.PRACTICE ? 'practice' : 'task');
       return;
     }
@@ -695,7 +834,7 @@
       };
       FORM = {};
       if (S.preview) { S = null; VIEW = { stage: 'admin' }; render(); return; }
-      saveDB(); remoteBackup(S, 'survey_' + t.index);
+      persist(S, 'survey_' + t.index);
       setStage(S.trials.length < S.orderSeq.length ? 'between' : 'final');
       return;
     }
@@ -710,8 +849,11 @@
       for (const [key] of N_SCREENS) { const p = 'N_' + key + '_'; fin[key] = { N1: FORM[p + 'N1'], N2: (FORM[p + 'N2'] || '').trim(), N3: FORM[p + 'N1'] === 'revise' ? (FORM[p + 'N3'] || '').trim() : '' }; }
       fin.N4 = (FORM.N4 || '').trim();
       S.final = fin; S.status = 'completed'; S.completedAt = new Date().toISOString();
-      saveDB(); remoteBackup(S, 'completed');
-      if (CFG.AUTO_DOWNLOAD_ON_FINISH) exportSession(S);
+      const done = S;
+      // 백업 폴더 저장이 안 됐을 때만 내려받기(기본값 'fallback'). true면 항상, false면 내려받지 않음.
+      persist(done, 'completed').then(({ local }) => {
+        if (CFG.AUTO_DOWNLOAD_ON_FINISH === true || (CFG.AUTO_DOWNLOAD_ON_FINISH === 'fallback' && !local)) exportSession(done);
+      });
       FORM = {};
       setStage('end');
     }
@@ -741,6 +883,27 @@
     Object.values(DB.sessions).forEach((s) => { if (s.status !== 'aborted' && c[s.order] !== undefined) c[s.order]++; });
     return c;
   }
+  function storeCardHTML() {
+    const url = sheetsEndpoint(), key = sheetsKey();
+    const sheetBadge = sheetsOn() ? '<span class="ok">설정됨</span>' : '<span class="warn">미설정</span>';
+    const dirBadge = { granted: `<span class="ok">사용 중 · ${esc(DIR && DIR.name)}</span>`, prompt: `<span class="warn">권한 필요 · ${esc(DIR && DIR.name)}</span>`, denied: '<span class="warn">권한 거부됨</span>', none: '<span class="warn">미설정</span>', unsupported: '<span class="warn">이 브라우저는 지원하지 않음 (Chrome 사용)</span>' }[DIR_PERM] || DIR_PERM;
+    return `<section class="card store">
+      <h2>데이터 저장</h2>
+      <div class="store-grid">
+        <div>
+          <h3>① Google 시트 · 주 저장소 ${sheetBadge}</h3>
+          <label class="field">웹앱 주소 (Apps Script /exec)<input id="sheet-url" value="${esc(url)}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></label>
+          <label class="field">저장 키<input id="sheet-key" value="${esc(key)}" placeholder="setup() 실행 로그의 STUDY_KEY" autocomplete="off"></label>
+          <div class="admin-row"><button class="btn ghost small" data-admin="sheet-save">저장</button><button class="btn ghost small" data-admin="sheet-test">연결 테스트</button><span id="sheet-test" class="hint"></span></div>
+        </div>
+        <div>
+          <h3>② 이 컴퓨터 백업 폴더 ${dirBadge}</h3>
+          <p class="hint">단계마다 <code>코드_세션ID_session.json</code>과 <code>_trials.csv</code>를 이 폴더에 덮어써요. 페이지를 새로 열면 Chrome이 권한을 다시 물을 수 있어요.</p>
+          <div class="admin-row">${DIR_PERM === 'unsupported' ? '' : `<button class="btn ghost small" data-admin="dir-choose">${DIR ? '폴더 바꾸기' : '폴더 선택'}</button>`}${DIR_PERM === 'prompt' ? '<button class="btn primary small" data-admin="dir-regrant">권한 다시 허용</button>' : ''}</div>
+        </div>
+      </div>
+    </section>`;
+  }
   function renderAdmin() {
     const code = VIEW.code || nextCode();
     const autoOrder = peekOrder();
@@ -766,16 +929,18 @@
           <div class="pv">${[1, 2, 3, 4].map((c) => `<button class="btn ghost" data-admin="preview" data-v="${c}">C${c} · ${FLOW[c].filter((x) => x !== 'complete').map((x) => SCREEN_LABEL[x].replace('해지 ', '')).join(' → ')}</button>`).join('')}</div>
         </div>
       </section>
+      ${storeCardHTML()}
       <section class="card">
         <div class="admin-row"><h2>참가자 기록 (${rows.length}명)</h2>
           <div class="admin-exports"><button class="btn ghost small" data-admin="exp-trials">trials.csv</button><button class="btn ghost small" data-admin="exp-participants">participants.csv</button><button class="btn ghost small" data-admin="exp-events">events.csv</button><button class="btn ghost small" data-admin="exp-json">전체 JSON</button></div></div>
-        <table class="tbl"><thead><tr><th>코드</th><th>순서</th><th>상태</th><th>진행</th><th>시작</th><th>선별</th><th></th></tr></thead><tbody>
+        <table class="tbl"><thead><tr><th>코드</th><th>순서</th><th>상태</th><th>진행</th><th>시작</th><th>선별</th><th>저장</th><th></th></tr></thead><tbody>
         ${rows.length ? rows.map((s) => `<tr><td>${esc(s.code)}</td><td>${s.order} (${s.orderSeq.map((c) => 'C' + c).join('→')})</td><td>${{ in_progress: '진행 중', completed: '완료', aborted: '중단' }[s.status] || s.status}</td>
           <td>${s.trials.filter((t) => t.survey).length}/${s.orderSeq.length}${s.final ? ' + 최종' : ''}</td><td>${new Date(s.createdAt).toLocaleString('ko-KR')}</td>
           <td>${s.screening && s.screening.no_subscription_experience ? '<span class="warn">구독 경험 없음</span>' : ''}</td>
-          <td class="tbl-act">${s.status !== 'completed' ? `<button class="btn ghost small" data-admin="resume" data-v="${esc(s.code)}">이어하기</button>` : ''}<button class="btn ghost small" data-admin="dl" data-v="${esc(s.code)}">내려받기</button><button class="btn ghost small danger" data-admin="del" data-v="${esc(s.code)}">삭제</button></td></tr>`).join('') : '<tr><td colspan="7" class="muted">아직 기록이 없어요.</td></tr>'}
+          <td class="store-cell" id="store-${s.sid}">${storeCellHTML(s)}</td>
+          <td class="tbl-act">${s.rev ? `<button class="btn ghost small" data-admin="resync" data-v="${esc(s.code)}">다시 저장</button>` : ''}${s.status !== 'completed' ? `<button class="btn ghost small" data-admin="resume" data-v="${esc(s.code)}">이어하기</button>` : ''}<button class="btn ghost small" data-admin="dl" data-v="${esc(s.code)}">내려받기</button><button class="btn ghost small danger" data-admin="del" data-v="${esc(s.code)}">삭제</button></td></tr>`).join('') : '<tr><td colspan="8" class="muted">아직 기록이 없어요.</td></tr>'}
         </tbody></table>
-        <p class="hint">기록은 이 브라우저(localStorage)에 저장돼요. 실험이 끝날 때마다 내보내기로 백업하고, 브라우저 데이터를 지우지 마세요. 과업 중 비상 종료: Ctrl + Shift + X</p>
+        <p class="hint">기록은 항상 이 브라우저(localStorage)에 먼저 저장되고, 단계마다 Google 시트와 백업 폴더로 복사돼요. 시트 저장이 실패하면 30초마다 다시 보내요. 브라우저 데이터를 지우지 마세요. 과업 중 비상 종료: Ctrl + Shift + X</p>
         <button class="btn ghost small danger" data-admin="wipe">전체 기록 삭제</button>
       </section>
     </div>`;
@@ -787,13 +952,15 @@
       const code = document.getElementById('adm-code').value.trim();
       if (!code) { alert('참가자 코드를 입력해 주세요.'); return; }
       if (DB.sessions[code]) { alert('이미 있는 참가자 코드예요. 다른 코드를 입력하거나 목록에서 이어하기를 눌러 주세요.'); return; }
+      const missing = [!sheetsOn() && 'Google 시트', DIR_PERM !== 'granted' && '백업 폴더'].filter(Boolean);
+      if (missing.length && !confirm(`${missing.join('와 ')} 저장이 설정되지 않았어요. 이 브라우저에만 저장되고, 끝날 때 파일이 내려받아져요.\n그래도 시작할까요?`)) return;
       const auto = peekOrder();
       const order = VIEW.order || auto;
       if (DB.queue[0] === order) DB.queue.shift();
       else { const i = DB.queue.indexOf(order); if (i >= 0) DB.queue.splice(i, 1); }
       const m = /(\d+)$/.exec(code); if (m && code.startsWith(CFG.CODE_PREFIX)) DB.seq = Math.max(DB.seq || 0, Number(m[1]));
       S = {
-        study: CFG.STUDY_ID, code, order, orderSeq: CFG.ORDERS[order], orderAssignment: order === auto ? 'auto' : 'manual',
+        study: CFG.STUDY_ID, sid: uid(), code, order, orderSeq: CFG.ORDERS[order], orderAssignment: order === auto ? 'auto' : 'manual',
         createdAt: new Date().toISOString(), status: 'in_progress', stage: 'intro', pre: null, trials: [], final: null,
         config: { U1_FORMAT: CFG.U1_FORMAT, NUMBER_SET_MODE: CFG.NUMBER_SET_MODE, NUMBER_SETS: CFG.NUMBER_SETS, BASE_DATE: isoDate(baseDate()) },
         client: { ua: navigator.userAgent, screen: `${screen.width}x${screen.height}`, viewport: `${innerWidth}x${innerHeight}` },
@@ -822,6 +989,23 @@
       return;
     }
     if (cmd === 'dl') { exportSession(DB.sessions[v]); return; }
+    if (cmd === 'resync') { const s = DB.sessions[v]; if (s) { if (s.sync) s.sync.okRev = -1; if (s.local) s.local.okRev = -1; backupLocal(s).then(() => flushSync()); refreshStoreCells(s); } return; }
+    if (cmd === 'sheet-save') {
+      setSyncSettings({ endpoint: document.getElementById('sheet-url').value.trim(), key: document.getElementById('sheet-key').value.trim() });
+      render(); flushSync(); return;
+    }
+    if (cmd === 'sheet-test') {
+      const out = document.getElementById('sheet-test');
+      if (!sheetsOn()) { out.innerHTML = '<span class="warn">주소와 저장 키를 먼저 저장해 주세요.</span>'; return; }
+      out.textContent = '확인 중…';
+      const t0 = performance.now();
+      postSheets({ action: 'ping', key: sheetsKey(), study: CFG.STUDY_ID })
+        .then((j) => { out.innerHTML = `<span class="ok">연결됨 · 시트 「${esc(j.sheet)}」 · ${((performance.now() - t0) / 1000).toFixed(1)}초</span>`; flushSync(); })
+        .catch((e) => { out.innerHTML = `<span class="warn">연결 실패 · ${esc(e.message)}</span>`; });
+      return;
+    }
+    if (cmd === 'dir-choose') { chooseDir().then(render).catch((e) => { if (e.name !== 'AbortError') alert('폴더를 설정하지 못했어요: ' + e.message); }); return; }
+    if (cmd === 'dir-regrant') { regrantDir().then(render).catch((e) => alert('권한을 받지 못했어요: ' + e.message)); return; }
     if (cmd === 'del') { if (confirm(`${v} 기록을 삭제할까요? 되돌릴 수 없어요.`)) { delete DB.sessions[v]; saveDB(); render(); } return; }
     if (cmd === 'wipe') { if (confirm('모든 참가자 기록을 삭제할까요? 먼저 전체 JSON을 내보냈는지 확인하세요.') && confirm('정말 삭제할까요? 되돌릴 수 없어요.')) { DB = { sessions: {}, queue: [], seq: 0 }; saveDB(); render(); } return; }
     const all = Object.values(DB.sessions);
@@ -833,7 +1017,7 @@
   }
   function abortToAdmin() {
     if (RT) { log('aborted'); RT.trial.aborted = true; persistRT(); RT = null; }
-    if (S && !S.preview) { S.status = 'aborted'; saveDB(); }
+    if (S && !S.preview) { S.status = 'aborted'; persist(S, 'aborted'); }
     S = null; VIEW = { stage: 'admin' }; render();
   }
 
@@ -890,7 +1074,9 @@
   }
 
   // 디버그/검증용
-  window.__STUDY__ = { get DB() { return DB; }, get S() { return S; }, get RT() { return RT; }, get VIEW() { return VIEW; }, numberSet, trialRows, participantRows, eventRows };
+  window.__STUDY__ = { get DB() { return DB; }, get S() { return S; }, get RT() { return RT; }, get VIEW() { return VIEW; }, get DIR_PERM() { return DIR_PERM; }, numberSet, trialRows, participantRows, eventRows, flushSync, storeState };
 
   render();
+  // 백업 폴더 권한을 확인한 뒤 진행자 화면을 다시 그리고, 보내지 못한 기록이 있으면 시트로 다시 보낸다.
+  initDir().then(() => { if (VIEW.stage === 'admin') render(); backupAllLocal(); flushSync(); });
 })();

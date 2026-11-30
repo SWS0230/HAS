@@ -3,3 +3,12 @@
 *.docx
 *.rtf
 .DS_Store
+
+# 참가자 실험 데이터 (공개 레포에 올리지 않음)
+data/
+P*_session.json
+P*_trials.csv
+all_sessions_*.json
+trials_*.csv
+participants_*.csv
+events_*.csv

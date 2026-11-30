@@ -204,3 +204,12 @@ textarea:focus, input:focus { outline: 2px solid var(--st-brand); outline-offset
 .tbl-act { display: flex; gap: 6px; justify-content: flex-end; }
 .warn { color: var(--st-warn); font-weight: 600; font-size: 12px; }
 @media (max-width: 900px) { .admin-grid { grid-template-columns: 1fr; } .orders { grid-template-columns: repeat(2, 1fr); } }
+
+/* 데이터 저장 설정 (진행자 화면) */
+.ok { color: #1a7f37; font-weight: 600; font-size: 12px; }
+.store h3 { font-size: 14px; margin: 0 0 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.store-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 24px; }
+.store .admin-row { justify-content: flex-start; }
+.store input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.store-cell { font-size: 12px; line-height: 1.5; max-width: 220px; }
+.store input { width: 100%; }
