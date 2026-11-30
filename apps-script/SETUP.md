@@ -18,8 +18,8 @@
    - 유형: **웹 앱**
    - 다음 사용자 인증 정보로 실행: **나**
    - 액세스 권한이 있는 사용자: **모든 사용자**
-3. 나온 **웹 앱 URL**(`https://script.google.com/macros/s/…/exec`)을 `web/config.js`의 `SHEETS_ENDPOINT`에 넣는다.
-4. 커밋한 뒤 `./scripts/deploy-pages.sh`로 배포한다. Claude에게 URL을 주고 맡겨도 된다.
+3. 나온 **웹 앱 URL**(`https://script.google.com/macros/s/…/exec`)을 `docs/config.js`의 `SHEETS_ENDPOINT`에 넣는다.
+4. main에 커밋·푸시하면 1~2분 뒤 사이트에 반영된다. Claude에게 URL을 주고 맡겨도 된다.
 
 저장 키는 `Code.gs`의 `DEFAULT_STUDY_KEY`와 `config.js`의 `SHEETS_KEY`에 같은 값으로 이미 들어 있다. 따로 복사할 필요가 없다.
 

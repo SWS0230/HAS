@@ -6,7 +6,7 @@
 ## 실행
 
 - **본실험:** Chrome에서 **https://sws0230.github.io/HAS/** 를 연다(GitHub Pages). 시트 연결은 사이트 설정(`config.js`)에 들어 있어 팀원은 따로 설정하지 않는다. 시트 설치는 `apps-script/SETUP.md`(시트 주인이 한 번).
-- **로컬 시험:** `cd web && python3 -m http.server 8000` 실행 후 http://localhost:8000
+- **로컬 시험:** `cd docs && python3 -m http.server 8000` 실행 후 http://localhost:8000
 
 브라우저 저장소(localStorage)는 주소마다 따로 잡힌다. **실험 내내 같은 주소로 열어야 한다.**
 Chrome을 전체 화면(F11)으로 쓰고, 해상도는 1440×900 이상을 권장한다.
@@ -14,7 +14,7 @@ Chrome을 전체 화면(F11)으로 쓰고, 해상도는 1440×900 이상을 권�
 
 ## 배포 (GitHub Pages)
 
-`web/`을 고쳐 커밋한 뒤 레포 최상단에서 `./scripts/deploy-pages.sh`를 실행한다. `web/`의 커밋된 내용이 `gh-pages` 브랜치로 올라가고, 1~2분 뒤 사이트에 반영된다.
+GitHub Pages가 `main` 브랜치의 `docs/` 폴더를 그대로 서비스한다. `docs/`를 고쳐 **main에 커밋·푸시하면** 1~2분 뒤 사이트에 반영된다. 따로 배포할 필요가 없다.
 레포가 공개 상태라 사이트도 공개다. 시트 주소와 저장 키도 공개되지만, 시트는 데이터를 돌려주지 않고 남의 기록을 덮어쓸 수 없다(`apps-script/SETUP.md`의 보안 참고).
 
 ## 진행 흐름

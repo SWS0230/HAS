@@ -8,7 +8,7 @@
  *
  * 설치 방법은 apps-script/SETUP.md 참고. 같은 참가자를 여러 번 보내도 행이 중복되지 않는다(sid 기준으로 교체).
  *
- * 저장 키는 웹사이트 설정(web/config.js의 SHEETS_KEY)에도 들어 있어 공개되어 있다.
+ * 저장 키는 웹사이트 설정(docs/config.js의 SHEETS_KEY)에도 들어 있어 공개되어 있다.
  * 그래서 키는 '아무 요청이나 받지 않기' 위한 최소 장치이고, 실제 보호는 아래 검사가 맡는다.
  *   - 데이터를 돌려주지 않는다(저장 결과의 행 수만 응답).
  *   - 기존 행은 같은 sid(무작위 세션 ID, 외부에 노출되지 않음)로만 교체된다. 남의 기록을 덮어쓸 수 없다.
@@ -18,7 +18,7 @@
 var SHEET_NAMES = ['sessions', 'participants', 'trials', 'events', 'ping'];
 var RAW_FOLDER_NAME = 'HAS_raw_backup';
 var STUDY_ID = 'HAS5-cancel-2026';
-var DEFAULT_STUDY_KEY = '13a7bf2477bbcf53'; // web/config.js의 SHEETS_KEY와 같아야 한다. 바꾸면 두 곳 모두 바꾼다.
+var DEFAULT_STUDY_KEY = '13a7bf2477bbcf53'; // docs/config.js의 SHEETS_KEY와 같아야 한다. 바꾸면 두 곳 모두 바꾼다.
 
 /** 처음 한 번 실행: 시트 탭과 Drive 폴더를 만들고 저장 키를 발급해 로그에 출력한다. */
 function setup() {
