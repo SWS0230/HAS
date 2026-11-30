@@ -36,9 +36,10 @@
 |---|---|
 | `docs/` | 실험 웹사이트. GitHub Pages가 이 폴더를 그대로 배포한다. 자세한 설명은 [`docs/README.md`](docs/README.md) |
 | `apps-script/` | Google 시트 저장용 Apps Script(`Code.gs`)와 설치 안내([`SETUP.md`](apps-script/SETUP.md)) |
-| `analysis/` | 참가자별 기록(JSON)을 분석용 CSV로 합치는 스크립트(`merge_sessions.py`) |
+| `analysis/` | 참가자별 기록(JSON)을 분석용 CSV로 합치는 스크립트(`merge_sessions.py`), 연구 계획 9장 분석 스크립트(`analyze_plan.py`) |
 | `MOA-Figma-v3/` | Figma 화면 생성 플러그인. 이전 시안 기준이라 현재 사이트와 다르며, 수정 예정 |
 | [`HANDOFF.md`](HANDOFF.md) | 결정 사항, 남은 일, 분석할 때 주의할 점, 시스템 점검 기록 |
+| [`CHANGES.md`](CHANGES.md) | 2026-12-01 변경 기록(수용도 문항, 완료 여부 기록, 설문 문구 수정)과 근거 |
 
 팀 내부 문서(종합안, 기획안, 설문 원문)와 참가자 데이터는 레포에 올리지 않습니다(`.gitignore`).
 
