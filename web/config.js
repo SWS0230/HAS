@@ -51,7 +51,7 @@ window.STUDY_CONFIG = {
   // Google 시트 자동 저장. 사이트를 연 모든 PC가 따로 설정하지 않아도 이 시트로 보낸다.
   // SHEETS_ENDPOINT = Apps Script 웹앱 주소(/exec). SHEETS_KEY = apps-script/Code.gs의 DEFAULT_STUDY_KEY와 같은 값.
   // 이 값들은 공개 사이트에 그대로 보인다. 시트는 데이터를 돌려주지 않고, 남의 기록을 덮어쓸 수 없게 되어 있다(Code.gs 참고).
-  SHEETS_ENDPOINT: '',
+  SHEETS_ENDPOINT: 'https://script.google.com/macros/s/AKfycbwxTtinoXl3kwSRHoRccfB62JJ2p0ZT7UmM-dISfp5p0cFu0mQHKqJd1Tf1uCIOXr0/exec',
   SHEETS_KEY: '13a7bf2477bbcf53',
 
   // 참가자 코드 자동 생성 형식: P01, P02 ...
