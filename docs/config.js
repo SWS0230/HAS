@@ -38,8 +38,11 @@ window.STUDY_CONFIG = {
   // U1(이용 가능 기간) 문항 선택지 형식
   // 'date'     = 실제 날짜 선택지 (검토 의견 반영, 권장)
   // 'abstract' = 「설문 문항 최종」 원문 선택지 ("현재 결제 기간의 마지막 날까지" 등)
-  // 두 형식 모두 저장 코드는 today / last_day / plus_month / unknown 으로 같다.
+  // 두 형식 모두 저장 코드는 today / last_day / billing_day / plus_month / unknown 으로 같다.
   U1_FORMAT: 'date',
+  // U1에 '다음 결제일 당일까지' 오답 보기를 넣을지(팀 확정 2026-12-01). 정답(결제일 전날)과 하루 차이라 화면을 읽어야 구분된다.
+  // 예비실험에서 정답률이 절반 미만이면 false로 바꿔 원래 3개 날짜 보기로 돌아간다(HANDOFF 6.2-②).
+  U1_BILLING_DAY: true,
 
   // 본 과업 전에 설문 조작 연습 화면을 보여줄지 여부
   PRACTICE: true,

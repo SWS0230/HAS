@@ -213,3 +213,18 @@ textarea:focus, input:focus { outline: 2px solid var(--st-brand); outline-offset
 .store input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .store-cell { font-size: 12px; line-height: 1.5; max-width: 220px; }
 .store input { width: 100%; }
+
+/* 2026-12-01: 해당 없음 보기, 문항 안내, 보기 설명, 화면 설명, 진행자 메뉴 */
+.likert-na { margin-top: 12px; }
+.likert-na .opt { align-self: flex-start; }
+.q-note { margin: -6px 0 14px; font-size: 14px; color: var(--st-muted); line-height: 1.6; }
+.opt-text { display: flex; flex-direction: column; gap: 3px; }
+.opt-text small { font-size: 12.5px; font-weight: 400; color: var(--st-muted); line-height: 1.45; }
+.cap-what { text-align: center; margin: -4px 0 18px; color: var(--st-muted); font-size: 14px; }
+.op-scrim { position: fixed; inset: 0; z-index: 1000; background: #000a; display: flex; align-items: center; justify-content: center; padding: 16px; font-family: var(--font); color: var(--st-text); }
+.op-box { width: 520px; max-width: 100%; max-height: calc(100vh - 32px); overflow: auto; background: var(--st-surface); border-radius: 12px; padding: 24px 26px; display: flex; flex-direction: column; gap: 12px; }
+.op-box h2 { font-size: 20px; margin: 2px 0 4px; }
+.op-box h3 { font-size: 15px; margin: 0 0 4px; }
+.op-sec { border-top: 1px solid var(--st-line); padding-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+.op-sec .hint { margin: 0; }
+.op-sec .form-error:empty { display: none; }

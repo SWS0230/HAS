@@ -1,14 +1,14 @@
 /* 구독 해지 실험 웹사이트 — StreamOn (5조)
  * 화면: 「구독 해지 실험 UI 제작 기획안」 9.2
- * 설문: 「설문 문항 최종」
- * 기록: 완료 시간, 화면별 체류 시간, 클릭, 되돌아가기 (종합안 1.5)
+ * 설문: 「설문 문항 최종」 + 「최종 연구 계획안」 6장(수용도 문항) + 팀 피드백(2026-12-01, CHANGES.md)
+ * 기록: 완료 여부·시간, 화면별 체류 시간, 클릭, 되돌아가기 (최종 연구 계획안 6.4)
  */
 (function () {
   'use strict';
   const CFG = window.STUDY_CONFIG;
   const SVC = CFG.SERVICE;
   const LS_KEY = 'streamon_cancel_study_v1';
-  const APP_VERSION = '2026-11-30.4';
+  const APP_VERSION = '2026-12-01.1';
   const SERVER_MIN_VERSION = '2026-11-30.4'; // apps-script/Code.gs의 SCRIPT_VERSION이 이보다 낮으면 경고
   const app = document.getElementById('app');
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -393,7 +393,7 @@
         <button class="svc-btn secondary" data-act="alt:plan" data-label="요금제 변경 알아보기">요금제 변경 알아보기</button>
       </div>
       <div class="svc-offer">
-        <div><h2>그래도 해지할래요</h2><p class="svc-muted">해지 절차를 계속 진행해요.</p></div>
+        <div><h2>멤버십 해지</h2><p class="svc-muted">해지 절차를 계속 진행해요.</p></div>
         <button class="svc-btn secondary" data-act="continue-cancel" data-label="해지 계속하기">해지 계속하기</button>
       </div>`, 'reason');
   }
@@ -431,7 +431,7 @@
         <div class="svc-actions end"><button class="svc-btn primary" data-act="alt-close" data-label="팝업 돌아가기">돌아가기</button></div>`);
     }
     if (ctx.overlay === 'confirm') {
-      return modal(`<h2 class="center">정말 해지하시겠어요?</h2>
+      return modal(`<h2 class="center">해지를 진행할까요?</h2>
         <div class="svc-actions center"><button class="svc-btn secondary" data-act="confirm-cancel" data-label="재확인 취소">취소</button><button class="svc-btn primary" data-act="confirm-ok" data-label="재확인 해지">해지</button></div>`, 'small');
     }
     return '';
@@ -501,7 +501,7 @@
     const cond = S.orderSeq[idx];
     const set = numberSet(idx);
     // U1 날짜 선택지 순서를 시행마다 섞어 '정답은 늘 n번째' 식의 위치 학습을 막는다. '잘 모르겠다'는 항상 마지막.
-    set.u1Order = shuffleArr(['today', 'last_day', 'plus_month']);
+    set.u1Order = shuffleArr(U1_KEYS());
     const trial = {
       index: idx + 1, condition: cond, numberSet: set.id, u1Order: set.u1Order.join('|'), billingDate: isoDate(set.billing), lastDay: isoDate(set.last), today: isoDate(set.today),
       startedAt: new Date().toISOString(), restarts: S._pendingRestart || 0, events: [], metrics: null, survey: null,
@@ -577,10 +577,15 @@
 
   function computeMetrics() {
     const c = RT.counters;
+    const done = RT.completeT != null;
     const m = {
-      total_time_ms: Math.round(RT.completeT - RT.t0), // 과업 시작(홈 표시) → 해지 완료 화면 표시
+      // 완료 여부(계획안 5.4·9.1). 0 = 진행자가 '완료하지 못함'으로 기록한 시행. 이때 완료 시간은 비워 둔다.
+      completed: done ? 1 : 0,
+      incomplete_reason: done ? '' : (RT.trial.incomplete && RT.trial.incomplete.reason) || '',
+      elapsed_ms: Math.round((done ? RT.completeT : performance.now()) - RT.t0), // 과업 시작 → 완료(또는 미완료 기록) 시점
+      total_time_ms: done ? Math.round(RT.completeT - RT.t0) : '', // 과업 시작(홈 표시) → 해지 완료 화면 표시
       nav_time_ms: RT.firstCancelT == null ? '' : Math.round(RT.firstCancelT - RT.t0), // 홈 → 첫 '구독 해지하기' 클릭
-      flow_time_ms: RT.firstCancelT == null ? '' : Math.round(RT.completeT - RT.firstCancelT), // 첫 '구독 해지하기' 클릭 → 완료
+      flow_time_ms: RT.firstCancelT == null || !done ? '' : Math.round(RT.completeT - RT.firstCancelT), // 첫 '구독 해지하기' 클릭 → 완료
       ...c,
       back_total: c.back_inapp + c.back_browser,
       explore_total: c.alt_open_pause + c.alt_open_plan + c.confirm_cancel,
@@ -646,12 +651,63 @@
     // 실험 중이거나, 아직 시트로 보내지 못한 기록이 있으면 창을 닫기 전에 경고한다.
     if ((S && !S.preview && S.status === 'in_progress') || pendingSync()) { e.preventDefault(); e.returnValue = ''; }
   });
-  // 진행자 비상 메뉴: Ctrl + Shift + X
+  // 진행자 메뉴: Ctrl + Shift + X
+  //  - 과업 중: ① 과업으로 돌아가기 ② 완료하지 못함으로 기록하고 설문으로(이유 필수) ③ 중단하고 진행자 화면으로(이어하기 시 이 과업을 처음부터)
+  //  - 그 밖의 단계: 진행자 화면으로 나가기
   window.addEventListener('keydown', (e) => {
     if (e.ctrlKey && e.shiftKey && (e.key === 'X' || e.key === 'x')) {
+      e.preventDefault();
+      if (document.getElementById('op-menu')) return;
+      if (VIEW.stage === 'service' && RT && S && !S.preview) { openOperatorMenu(); return; }
       if (confirm('진행자 화면으로 나갈까요? 진행 중인 과업은 기록이 중단되고, 이어하기 시 이 과업부터 다시 시작해요.')) abortToAdmin();
     }
   });
+  // 진행자 메뉴는 #app 밖(body)에 띄운다. 그래서 이 메뉴의 클릭은 참가자 클릭 기록에 들어가지 않는다.
+  function openOperatorMenu() {
+    log('operator_menu_open');
+    const el = document.createElement('div');
+    el.id = 'op-menu'; el.className = 'op-scrim';
+    el.innerHTML = `<div class="op-box" role="dialog" aria-modal="true" aria-labelledby="op-title">
+      <div class="kicker">진행자 메뉴 · Ctrl + Shift + X</div>
+      <h2 id="op-title">과업 ${curTrial().index} (C${RT.cond})를 어떻게 할까요?</h2>
+      <button type="button" class="btn ghost" data-op="close">과업으로 돌아가기</button>
+      <div class="op-sec">
+        <h3>참가자가 과업을 완료하지 못함</h3>
+        <p class="hint">진행자가 보기에 참가자가 더 이상 진행하지 못할 때만 써요. 이 시행은 미완료(completed = 0)로 기록되고, 조건 직후 설문으로 넘어가요.</p>
+        <textarea id="op-reason" rows="2" placeholder="이유 (필수) 예: 해지 메뉴를 찾지 못하고 포기함"></textarea>
+        <button type="button" class="btn primary" data-op="incomplete">완료하지 못함으로 기록하고 설문으로</button>
+        <p id="op-err" class="form-error" role="alert"></p>
+      </div>
+      <div class="op-sec">
+        <h3>기술 문제 등으로 중단</h3>
+        <p class="hint">진행자 화면으로 나가요. '이어하기'를 누르면 이 과업을 처음부터 다시 해요(restarts +1).</p>
+        <button type="button" class="btn ghost danger" data-op="abort">중단하고 진행자 화면으로</button>
+      </div>
+    </div>`;
+    const close = () => { el.remove(); document.removeEventListener('keydown', onKey, true); };
+    const onKey = (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); if (RT) log('operator_menu_close'); close(); } };
+    document.addEventListener('keydown', onKey, true);
+    el.addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-op]');
+      if (!b) return;
+      const op = b.dataset.op;
+      if (op === 'close') { if (RT) log('operator_menu_close'); close(); return; }
+      if (op === 'abort') { close(); abortToAdmin(); return; }
+      if (op === 'incomplete') {
+        const reason = (document.getElementById('op-reason').value || '').trim();
+        if (!reason) { document.getElementById('op-err').textContent = '이유를 적어 주세요.'; return; }
+        close(); markIncomplete(reason);
+      }
+    });
+    document.body.appendChild(el);
+    setTimeout(() => { const t = document.getElementById('op-reason'); if (t) t.blur(); }, 0);
+  }
+  function markIncomplete(reason) {
+    if (!RT) return;
+    RT.trial.incomplete = { reason, at: new Date().toISOString(), screen: RT.screen };
+    log('task_incomplete', { reason });
+    finishTrial();
+  }
 
   function toast(msg) {
     let t = document.getElementById('toast');
@@ -667,18 +723,23 @@
   }
 
   /* ───────────────────────── 설문 컴포넌트 ───────────────────────── */
-  function qLikert(id, label, lo, hi, mid) {
+  // na = [값, 문구]: 척도 아래에 '해당 없음' 보기를 하나 더 둔다(예: P5 '해지해 본 적 없음'). 고르면 척도 응답 대신 그 값이 저장된다.
+  function qLikert(id, label, lo, hi, mid, na) {
     const v = FORM[id];
     return `<div class="q" data-qid="${id}"><div class="q-label">${label}</div>
       <div class="likert">${[1, 2, 3, 4, 5, 6, 7].map((n) => `<button type="button" class="lk${String(v) === String(n) ? ' on' : ''}" data-q="${id}" data-v="${n}">${n}</button>`).join('')}</div>
-      <div class="likert-anchor"><span>1 ${lo}</span>${mid ? `<span>4 ${mid}</span>` : ''}<span>7 ${hi}</span></div></div>`;
+      <div class="likert-anchor"><span>1 ${lo}</span>${mid ? `<span>4 ${mid}</span>` : ''}<span>7 ${hi}</span></div>
+      ${na ? `<div class="opts likert-na"><button type="button" class="opt${v === na[0] ? ' on' : ''}" data-q="${id}" data-v="${esc(na[0])}"><span class="dot"></span>${na[1]}</button></div>` : ''}</div>`;
   }
-  function qSingle(id, label, options, cls = '') {
-    return `<div class="q" data-qid="${id}"><div class="q-label">${label}</div><div class="opts ${cls}">${options.map(([v, l]) => `<button type="button" class="opt${FORM[id] === v ? ' on' : ''}" data-q="${id}" data-v="${esc(v)}"><span class="dot"></span>${l}</button>`).join('')}</div></div>`;
+  // options: [값, 문구] 또는 [값, 문구, 설명]
+  function qSingle(id, label, options, cls = '', note = '') {
+    return `<div class="q" data-qid="${id}"><div class="q-label">${label}</div>${note ? `<p class="q-note">${note}</p>` : ''}<div class="opts ${cls}">${options.map(([v, l, d]) => `<button type="button" class="opt${FORM[id] === v ? ' on' : ''}" data-q="${id}" data-v="${esc(v)}"><span class="dot"></span><span class="opt-text">${l}${d ? `<small>${d}</small>` : ''}</span></button>`).join('')}</div></div>`;
   }
+  // exclusive: 다른 보기와 같이 고를 수 없는 보기의 값(하나 또는 배열)
   function qMulti(id, label, options, exclusive) {
     const sel = FORM[id] || [];
-    return `<div class="q" data-qid="${id}"><div class="q-label">${label}</div><div class="opts">${options.map(([v, l]) => `<button type="button" class="opt multi${sel.includes(v) ? ' on' : ''}" data-q="${id}" data-v="${esc(v)}" data-multi="1" ${v === exclusive ? 'data-exclusive="1"' : ''}><span class="box"></span>${l}</button>`).join('')}</div></div>`;
+    const ex = [].concat(exclusive || []);
+    return `<div class="q" data-qid="${id}"><div class="q-label">${label}</div><div class="opts">${options.map(([v, l]) => `<button type="button" class="opt multi${sel.includes(v) ? ' on' : ''}" data-q="${id}" data-v="${esc(v)}" data-multi="1" ${ex.includes(v) ? 'data-exclusive="1"' : ''}><span class="box"></span>${l}</button>`).join('')}</div></div>`;
   }
   function qText(id, label, placeholder = '', rows = 2) {
     return `<div class="q" data-qid="${id}"><div class="q-label">${label}</div><textarea data-qt="${id}" rows="${rows}" placeholder="${esc(placeholder)}">${esc(FORM[id] || '')}</textarea></div>`;
@@ -713,7 +774,10 @@
       if (b.dataset.multi) {
         let sel = FORM[id] || [];
         if (b.dataset.exclusive) sel = sel.includes(v) ? [] : [v];
-        else { sel = sel.filter((x) => x !== document.querySelector(`[data-q="${id}"][data-exclusive]`)?.dataset.v); sel = sel.includes(v) ? sel.filter((x) => x !== v) : [...sel, v]; }
+        else {
+          const ex = [...document.querySelectorAll(`[data-q="${id}"][data-exclusive]`)].map((n) => n.dataset.v);
+          sel = sel.filter((x) => !ex.includes(x)); sel = sel.includes(v) ? sel.filter((x) => x !== v) : [...sel, v];
+        }
         FORM[id] = sel;
       } else FORM[id] = /^\d+$/.test(v) && b.classList.contains('lk') ? Number(v) : v;
       const y = window.scrollY; render(); window.scrollTo(0, y);
@@ -745,17 +809,31 @@
     P2: [['male', '남'], ['female', '여'], ['none', '응답하지 않음']],
     P3: [['0', '0개'], ['1', '1개'], ['2', '2개'], ['3', '3개'], ['4+', '4개 이상']],
     P4: [['0', '0회'], ['1', '1회'], ['2-3', '2~3회'], ['4+', '4회 이상']],
-    P6: [['reason', '해지 사유 선택'], ['alternative', '일시정지·요금제 변경 안내'], ['confirm', "'정말 해지할까요?' 재확인"], ['dontremember', '기억나지 않음']],
+    // P6은 모든 과업과 최종 설문을 마친 뒤에 묻는다(팀 피드백 2026-12-01). 보기는 실험 화면의 문구를 그대로 쓰지 않고 기능으로 적는다.
+    P6: [['reason', '해지 사유를 고르는 화면'], ['alternative', '일시정지·요금제 변경 등 다른 방법을 안내하는 화면'], ['confirm', '해지할지 한 번 더 묻는 확인 창'], ['dontremember', '기억나지 않음'], ['never', '해지해 본 적 없음']],
   };
-  const U1_ABSTRACT = [['last_day', '현재 결제 기간의 마지막 날까지'], ['today', '오늘 바로 종료된다'], ['plus_month', '다음 결제일 이후 한 달 더'], ['unknown', '잘 모르겠다']];
+  const P5_NA = ['never', '해지해 본 적 없음'];
+  // U1 정답 = last_day(결제일 전날). billing_day(결제일 당일)는 '결제일까지 쓸 수 있다'는 흔한 오해를 담은 오답(팀 피드백 2026-12-01, HANDOFF 6.2-②).
+  const U1_ABSTRACT = [['last_day', '현재 결제 기간의 마지막 날까지'], ['today', '오늘 바로 종료된다'], ...(CFG.U1_BILLING_DAY === false ? [] : [['billing_day', '다음 결제일 당일까지']]), ['plus_month', '다음 결제일 이후 한 달 더'], ['unknown', '잘 모르겠다']];
+  const U1_KEYS = () => (CFG.U1_BILLING_DAY === false ? ['today', 'last_day', 'plus_month'] : ['today', 'last_day', 'billing_day', 'plus_month']);
   const U2_OPTS = [['no', '청구되지 않는다'], ['yes', '청구된다'], ['unknown', '잘 모르겠다']];
   const D_LABEL = { find: '해지 메뉴 찾기 (홈 → 나의 계정 → 나의 멤버십 → 구독 관리)', reason: '해지 사유 선택', offers: '유지 대안 제시', summary: '해지 결과 요약', confirm: '재확인 팝업', none: '불편했던 화면 없음' };
-  const N_SCREENS = [['reason', '① 해지 사유 선택'], ['offers', '② 유지 대안 제시 (일시정지 · 요금제 변경)'], ['confirm', '③ 재확인 팝업']];
+  // [키, 제목, 화면이 하는 일]. 화면이 무엇을 하는지만 적고, 회사가 왜 넣었는지는 적지 않는다.
+  const N_SCREENS = [
+    ['reason', '① 해지 사유 선택', '해지하려는 이유를 하나 고르는 화면이에요.'],
+    ['offers', '② 유지 대안 제시', '해지하기 전에 일시정지와 요금제 변경 방법을 안내하는 화면이에요.'],
+    ['confirm', '③ 재확인 팝업', '해지를 확정하기 직전에 진행 여부를 한 번 더 묻는 창이에요.'],
+  ];
+  const N1_OPTS = [
+    ['need', '필요하다', '지금처럼 있는 것이 좋다'],
+    ['revise', '수정하면 필요하다', '있으면 좋지만 내용이나 방식을 바꾸면 좋겠다'],
+    ['unnecessary', '필요하지 않다', '이 화면은 없어도 된다'],
+  ];
 
   function u1Options(set) {
     if (CFG.U1_FORMAT === 'abstract') return U1_ABSTRACT;
-    const label = { today: `${fmtFull(set.today)} (오늘)까지`, last_day: `${fmtFull(set.last)}까지`, plus_month: `${fmtFull(set.plusMonth)}까지` };
-    const order = set.u1Order || ['today', 'last_day', 'plus_month'];
+    const label = { today: `${fmtFull(set.today)} (오늘)까지`, last_day: `${fmtFull(set.last)}까지`, billing_day: `${fmtFull(set.billing)}까지`, plus_month: `${fmtFull(set.plusMonth)}까지` };
+    const order = set.u1Order || U1_KEYS();
     return [...order.map((k) => [k, label[k]]), ['unknown', '잘 모르겠다']];
   }
   function shuffleArr(a) {
@@ -785,8 +863,7 @@
       qSingle('P2', 'P2. 성별', P_OPTS.P2, 'row'),
       qSingle('P3', 'P3. 현재 이용 중인 유료 구독 서비스 수', P_OPTS.P3, 'row'),
       qSingle('P4', 'P4. 최근 1년간 구독을 직접 해지해 본 횟수', P_OPTS.P4, 'row'),
-      qLikert('P5', 'P5. 구독을 해지하면서 불편함을 겪은 적이 있다.', '전혀 그렇지 않다', '매우 그렇다', '보통'),
-      qMulti('P6', 'P6. 구독을 해지하면서 본 적 있는 화면을 모두 고르세요. (복수 선택)', P_OPTS.P6, 'dontremember'),
+      qLikert('P5', 'P5. 구독을 해지할 때, 해지 방법을 찾거나 절차를 마치는 과정이 번거롭거나 어려웠던 적이 있다.', '전혀 그렇지 않다', '매우 그렇다', '보통', P5_NA),
     ].join(''), `<button class="btn primary" data-nav="pre-next">다음</button>`),
     practice: () => studyShell('조작 연습', '응답 방법을 연습해 볼게요', '연습 응답은 저장되지 않아요. 아래 문항에 자유롭게 응답해 보세요.', [
       qLikert('X1', '오늘 날씨는 얼마나 마음에 드세요?', '전혀 마음에 들지 않는다', '매우 마음에 든다', '보통'),
@@ -818,9 +895,11 @@
     const ctx = VIEW.ctx, page = VIEW.page;
     const k = trialLabel() + ' · 설문';
     if (page === 0) {
+      // 순서 고정: 수용도(A1, 최우선 지표) → 만족도(S1) → 지각된 난이도(S2, SEQ). 최종 연구 계획안 6.1
       return studyShell(k + ' 1/3', '방금 경험한 해지 절차는 어땠나요?', '방금 수행한 구독 해지 과정을 기준으로 답해 주세요.', [
+        qLikert('A1', 'A1. 방금 경험한 해지 절차가 실제 구독 서비스에서 제공된다면, 해당 절차를 받아들일 수 있다고 생각하십니까?', '전혀 그렇지 않다', '매우 그렇다', '보통이다'),
         qLikert('S1', 'S1. 방금 경험한 구독 해지 절차에 전반적으로 얼마나 만족하셨습니까?', '매우 불만족', '매우 만족', '보통'),
-        qLikert('S2', 'S2. 전반적으로 방금 해지 과업은 얼마나 어렵거나 쉬웠습니까?', '매우 어려움', '매우 쉬움'),
+        qLikert('S2', 'S2. 방금 경험한 구독 해지 절차는 전반적으로 얼마나 어렵거나 쉬웠습니까?', '매우 어려움', '매우 쉬움', '보통'),
       ].join(''), `<button class="btn primary" data-nav="post-next">다음</button>`);
     }
     if (page === 1) {
@@ -841,17 +920,25 @@
   function renderFinal() {
     const ctx = { cond: 4, set: numberSet(0), reason: null };
     const page = VIEW.page;
+    const total = N_SCREENS.length + 2; // 화면별 필요성 3쪽 + N4 + P6
     if (page < N_SCREENS.length) {
-      const [key, label] = N_SCREENS[page];
+      const [key, label, what] = N_SCREENS[page];
       const p = 'N_' + key + '_';
-      return studyShell(`최종 설문 ${page + 1}/${N_SCREENS.length + 1}`, label, '네 번의 과업을 모두 떠올리며 답해 주세요. 아래 화면은 해지 과정에서 본 화면이에요.', `
+      return studyShell(`최종 설문 ${page + 1}/${total}`, label, '네 번의 과업을 모두 떠올리며 답해 주세요. 아래 화면은 해지 과정에서 본 화면이에요.', `
         <div class="cap-big">${captureFor(key, ctx, 0.5)}</div>
-        ${qSingle(p + 'N1', 'N1. 이 화면이 해지 과정에 필요하다고 생각하십니까?', [['need', '필요하다'], ['revise', '수정하면 필요하다'], ['unnecessary', '필요하지 않다']], 'row')}
+        <p class="cap-what">${what}</p>
+        ${qSingle(p + 'N1', 'N1. 해지하려는 이용자인 본인 입장에서, 이 화면이 해지 과정에 필요하다고 생각하십니까?', N1_OPTS, 'row', '회사에 필요한지가 아니라, 해지하려는 본인에게 필요한지를 기준으로 답해 주세요.')}
         ${qText(p + 'N2', 'N2. 그렇게 생각한 이유를 한 줄로 적어 주세요.')}
         ${FORM[p + 'N1'] === 'revise' ? qText(p + 'N3', 'N3. 어떻게 바꾸면 좋을까요?') : ''}`,
         `<button class="btn primary" data-nav="final-next">다음</button>`);
     }
-    return studyShell(`최종 설문 ${N_SCREENS.length + 1}/${N_SCREENS.length + 1}`, '마지막 질문이에요', '', qText('N4', 'N4. (선택) 해지 과정 전체에 대해 하고 싶은 말이 있다면 적어 주세요.', '', 4),
+    if (page === N_SCREENS.length) {
+      return studyShell(`최종 설문 ${page + 1}/${total}`, '해지 과정 전체에 대한 의견', '', qText('N4', 'N4. (선택) 해지 과정 전체에 대해 하고 싶은 말이 있다면 적어 주세요.', '', 4),
+        `<button class="btn primary" data-nav="final-next">다음</button>`);
+    }
+    // P6: 과업 전에 물으면 실험에서 추가되는 화면을 미리 알려 주게 되어 마지막으로 옮겼다(팀 피드백 2026-12-01).
+    return studyShell(`최종 설문 ${total}/${total}`, '마지막 질문이에요', '이번 실험이 아니라, 평소 실제 서비스에서 구독을 해지했던 경험을 떠올려 주세요.',
+      qMulti('P6', 'P6. 이번 실험 전에 실제 서비스에서 구독을 해지하면서 본 적 있는 화면을 모두 고르세요. (복수 선택)', P_OPTS.P6, ['dontremember', 'never']),
       `<button class="btn primary" data-nav="final-submit">제출하기</button>`);
   }
 
@@ -860,7 +947,7 @@
     if (cmd === 'intro-next') { S.consentAt = new Date().toISOString(); FORM = {}; setStage('pre'); return; }
     if (cmd === 'pre-next') {
       const p1 = Number(FORM.P1);
-      if (!validate(['P1', 'P2', 'P3', 'P4', 'P5', 'P6'])) return;
+      if (!validate(['P1', 'P2', 'P3', 'P4', 'P5'])) return;
       if (!(p1 >= 10 && p1 <= 100)) { document.querySelector('[data-qid="P1"]').classList.add('missing'); document.getElementById('form-error').textContent = '나이를 숫자로 정확히 입력해 주세요.'; return; }
       S.pre = { ...FORM, P1: p1 };
       S.screening = { no_subscription_experience: FORM.P3 === '0' && FORM.P4 === '0' };
@@ -872,7 +959,7 @@
     if (cmd === 'practice-next') { FORM = {}; S.practiceDone = true; setStage('task'); return; }
     if (cmd === 'task-start') { S.stage = 'service'; startTrial(); return; }
     if (cmd === 'post-next') {
-      const need = VIEW.page === 0 ? ['S1', 'S2'] : ['U1', 'U2'];
+      const need = VIEW.page === 0 ? ['A1', 'S1', 'S2'] : ['U1', 'U2'];
       if (!validate(need)) return;
       VIEW.page++; render(); window.scrollTo(0, 0); return;
     }
@@ -881,7 +968,9 @@
       if (!validate(need)) return;
       const t = curTrial();
       t.survey = {
-        S1: FORM.S1, S2: FORM.S2, U1: FORM.U1, U1_correct: FORM.U1 === 'last_day' ? 1 : 0, U2: FORM.U2, U2_correct: FORM.U2 === 'no' ? 1 : 0,
+        A1: FORM.A1, S1: FORM.S1, S2: FORM.S2,
+        U1: FORM.U1, U1_correct: FORM.U1 === 'last_day' ? 1 : 0, U2: FORM.U2, U2_correct: FORM.U2 === 'no' ? 1 : 0,
+        U_score: (FORM.U1 === 'last_day' ? 1 : 0) + (FORM.U2 === 'no' ? 1 : 0), // 이해도 0~2점 (계획안 9.1)
         U1_format: CFG.U1_FORMAT, U1_order: CFG.U1_FORMAT === 'date' ? (t.u1Order || '') : '', D1: FORM.D1, D1_options: dOptions(t.condition).join('|'), D2: FORM.D1 === 'none' ? '' : (FORM.D2 || '').trim(), answeredAt: new Date().toISOString(),
       };
       FORM = {};
@@ -892,12 +981,15 @@
     }
     if (cmd === 'between-next') { setStage('task'); return; }
     if (cmd === 'final-next') {
-      const [key] = N_SCREENS[VIEW.page]; const p = 'N_' + key + '_';
-      if (!validate([p + 'N1', p + 'N2', ...(FORM[p + 'N1'] === 'revise' ? [p + 'N3'] : [])])) return;
+      if (VIEW.page < N_SCREENS.length) {
+        const [key] = N_SCREENS[VIEW.page]; const p = 'N_' + key + '_';
+        if (!validate([p + 'N1', p + 'N2', ...(FORM[p + 'N1'] === 'revise' ? [p + 'N3'] : [])])) return;
+      }
       VIEW.page++; render(); window.scrollTo(0, 0); return;
     }
     if (cmd === 'final-submit') {
-      const fin = {};
+      if (!validate(['P6'])) return;
+      const fin = { P6: FORM.P6.slice() };
       for (const [key] of N_SCREENS) { const p = 'N_' + key + '_'; fin[key] = { N1: FORM[p + 'N1'], N2: (FORM[p + 'N2'] || '').trim(), N3: FORM[p + 'N1'] === 'revise' ? (FORM[p + 'N3'] || '').trim() : '' }; }
       fin.N4 = (FORM.N4 || '').trim();
       S.final = fin; S.status = 'completed'; S.completedAt = new Date().toISOString();
@@ -966,7 +1058,7 @@
     const rows = Object.values(DB.sessions).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     return `<div class="admin">
       <header class="admin-top"><div><div class="kicker">진행자 화면 · 참가자에게 보여주지 마세요</div><h1>구독 해지 실험 · StreamOn</h1></div>
-        <div class="admin-meta">U1 형식: <b>${CFG.U1_FORMAT === 'date' ? '날짜 선택지' : '원문 선택지'}</b> · 수치 세트: <b>${CFG.NUMBER_SET_MODE === 'fixed' ? '고정' : '시행별 변경'}</b> · 기준일: <b>${fmtFull(baseDate())}</b> · 앱 ${APP_VERSION}</div></header>
+        <div class="admin-meta">U1 형식: <b>${CFG.U1_FORMAT === 'date' ? '날짜 선택지' : '원문 선택지'}${CFG.U1_BILLING_DAY === false ? '' : ' + 결제일 당일'}</b> · 수치 세트: <b>${CFG.NUMBER_SET_MODE === 'fixed' ? '고정' : '시행별 변경'}</b> · 기준일: <b>${fmtFull(baseDate())}</b> · 앱 ${APP_VERSION}</div></header>
       <section class="admin-grid">
         <div class="card">
           <h2>새 참가자 시작</h2>
@@ -997,7 +1089,7 @@
           <td class="store-cell" id="store-${s.sid}">${storeCellHTML(s)}</td>
           <td class="tbl-act">${s.rev ? `<button class="btn ghost small" data-admin="resync" data-v="${esc(s.code)}">다시 저장</button>` : ''}${s.status !== 'completed' ? `<button class="btn ghost small" data-admin="resume" data-v="${esc(s.code)}">이어하기</button>` : ''}<button class="btn ghost small" data-admin="dl" data-v="${esc(s.code)}">내려받기</button><button class="btn ghost small danger" data-admin="del" data-v="${esc(s.code)}">삭제</button></td></tr>`).join('') : '<tr><td colspan="8" class="muted">아직 기록이 없어요.</td></tr>'}
         </tbody></table>
-        <p class="hint">기록은 항상 이 브라우저(localStorage)에 먼저 저장되고, 단계마다 Google 시트와 백업 폴더로 복사돼요. 시트 저장이 실패하면 30초마다 다시 보내요. 브라우저 데이터를 지우지 마세요. 과업 중 비상 종료: Ctrl + Shift + X</p>
+        <p class="hint">기록은 항상 이 브라우저(localStorage)에 먼저 저장되고, 단계마다 Google 시트와 백업 폴더로 복사돼요. 시트 저장이 실패하면 30초마다 다시 보내요. 브라우저 데이터를 지우지 마세요. 과업 중 진행자 메뉴(완료하지 못함 기록 · 중단): Ctrl + Shift + X</p>
         <button class="btn ghost small danger" data-admin="wipe">전체 기록 삭제</button>
       </section>
     </div>`;
@@ -1045,7 +1137,7 @@
     S = {
       study: CFG.STUDY_ID, sid, code, order, orderSeq: CFG.ORDERS[order], orderAssignment: assignment, assignN, appVersion: APP_VERSION,
       createdAt: new Date().toISOString(), status: 'in_progress', stage: 'intro', pre: null, trials: [], final: null,
-      config: { U1_FORMAT: CFG.U1_FORMAT, NUMBER_SET_MODE: CFG.NUMBER_SET_MODE, NUMBER_SETS: CFG.NUMBER_SETS, BASE_DATE: isoDate(baseDate()) },
+      config: { U1_FORMAT: CFG.U1_FORMAT, U1_BILLING_DAY: CFG.U1_BILLING_DAY !== false, NUMBER_SET_MODE: CFG.NUMBER_SET_MODE, NUMBER_SETS: CFG.NUMBER_SETS, BASE_DATE: isoDate(baseDate()) },
       client: { ua: navigator.userAgent, screen: `${screen.width}x${screen.height}`, viewport: `${innerWidth}x${innerHeight}` },
     };
     DB.sessions[code] = S; VIEW.order = null; VIEW.code = null; saveDB();
@@ -1070,7 +1162,7 @@
       if (last && last.metrics && !last.survey) {
         S.status = 'in_progress'; FORM = {};
         const set = numberSet(last.index - 1);
-        set.u1Order = (last.u1Order || 'today|last_day|plus_month').split('|');
+        set.u1Order = last.u1Order ? last.u1Order.split('|') : U1_KEYS();
         S.resumeLog = [...(S.resumeLog || []), { trial: last.index, at: new Date().toISOString(), stage: 'post' }];
         S.stage = 'post'; saveDB(); history.pushState({ s: true }, '');
         VIEW = { stage: 'post', page: 0, ctx: { cond: last.condition, set, reason: null } }; render(); window.scrollTo(0, 0);
@@ -1140,7 +1232,7 @@
       const p = s.pre || {}, f = s.final || {};
       const r = {
         participant: s.code, order_group: s.order, order_seq: s.orderSeq.map((c) => 'C' + c).join('-'), order_assignment: s.orderAssignment, status: s.status, created_at: s.createdAt, completed_at: s.completedAt || '',
-        P1_age: p.P1 ?? '', P2_gender: p.P2 ?? '', P3_subs: p.P3 ?? '', P4_cancels: p.P4 ?? '', P5_discomfort: p.P5 ?? '', P6_seen: (p.P6 || []).join('|'),
+        P1_age: p.P1 ?? '', P2_gender: p.P2 ?? '', P3_subs: p.P3 ?? '', P4_cancels: p.P4 ?? '', P5_discomfort: p.P5 ?? '', P6_seen: (f.P6 || p.P6 || []).join('|'), P6_asked: f.P6 ? 'after' : p.P6 ? 'before' : '',
         screen_no_experience: s.screening ? Number(s.screening.no_subscription_experience) : '',
       };
       for (const [k] of N_SCREENS) { const x = f[k] || {}; r[`N1_${k}`] = x.N1 || ''; r[`N2_${k}`] = x.N2 || ''; r[`N3_${k}`] = x.N3 || ''; }

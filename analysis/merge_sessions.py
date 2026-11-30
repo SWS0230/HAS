@@ -6,8 +6,8 @@
   - 전체 파일: all_sessions_*.json (진행자 화면의 '전체 JSON')
 
 출력: 웹사이트 진행자 화면의 내보내기와 같은 열 구성
-  - trials.csv        참가자 × 시행 1행 (S1·S2·U1·U2·D1·D2, 시간·클릭·체류)
-  - participants.csv  참가자 1행 (사전 설문 P1~P6, 최종 설문 N1~N4)
+  - trials.csv        참가자 × 시행 1행 (A1·S1·S2·U1·U2·U_score·D1·D2, 완료 여부·시간·클릭·체류)
+  - participants.csv  참가자 1행 (사전 설문 P1~P5, 최종 설문 N1~N4·P6)
   - events.csv        모든 클릭·화면 이벤트
 
 사용법:
@@ -76,7 +76,9 @@ def participant_rows(sessions):
             "created_at": s.get("createdAt"), "completed_at": s.get("completedAt") or "",
             "P1_age": p.get("P1", ""), "P2_gender": p.get("P2", ""), "P3_subs": p.get("P3", ""),
             "P4_cancels": p.get("P4", ""), "P5_discomfort": p.get("P5", ""),
-            "P6_seen": "|".join(p.get("P6") or []),
+            # P6은 2026-12-01부터 최종 설문 마지막에 묻는다(final.P6). 그 전 기록은 사전 설문(pre.P6)에 있다.
+            "P6_seen": "|".join(f.get("P6") or p.get("P6") or []),
+            "P6_asked": "after" if f.get("P6") else ("before" if p.get("P6") else ""),
             "screen_no_experience": int(bool(scr.get("no_subscription_experience"))) if scr else "",
         }
         for k in N_SCREENS:
@@ -160,6 +162,9 @@ def main():
             notes.append(f"완료 시행 {done}/{len(s.get('orderSeq', []))}")
         if any((t.get("restarts") or 0) > 0 for t in s.get("trials", [])):
             notes.append("재시작한 시행 있음")
+        miss = [t["index"] for t in s.get("trials", []) if t.get("metrics") and t["metrics"].get("completed") == 0]
+        if miss:
+            notes.append("완료하지 못한 시행 " + ",".join(map(str, miss)))
         if s.get("screening", {}).get("no_subscription_experience"):
             notes.append("구독 경험 없음(제외 대상)")
         if notes:
