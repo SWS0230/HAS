@@ -1,0 +1,896 @@
+/* 구독 해지 실험 웹사이트 — StreamOn (5조)
+ * 화면: 「구독 해지 실험 UI 제작 기획안」 9.2
+ * 설문: 「설문 문항 최종」
+ * 기록: 완료 시간, 화면별 체류 시간, 클릭, 되돌아가기 (종합안 1.5)
+ */
+(function () {
+  'use strict';
+  const CFG = window.STUDY_CONFIG;
+  const SVC = CFG.SERVICE;
+  const LS_KEY = 'streamon_cancel_study_v1';
+  const app = document.getElementById('app');
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const won = (n) => n.toLocaleString('ko-KR') + '원';
+
+  /* ───────────────────────── 저장소 ───────────────────────── */
+  function loadDB() {
+    try {
+      const d = JSON.parse(localStorage.getItem(LS_KEY));
+      if (d && d.sessions) return d;
+    } catch (e) { /* ignore */ }
+    return { sessions: {}, queue: [], seq: 0 };
+  }
+  let DB = loadDB();
+  function saveDB() {
+    try { localStorage.setItem(LS_KEY, JSON.stringify(DB)); }
+    catch (e) { console.error(e); alert('브라우저 저장 공간에 기록하지 못했어요. 진행자 화면에서 데이터를 바로 내보내 주세요.'); }
+  }
+  function remoteBackup(session, reason) {
+    if (!CFG.REMOTE_ENDPOINT || !session || session.preview) return;
+    try {
+      fetch(CFG.REMOTE_ENDPOINT, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ study: CFG.STUDY_ID, reason, session }) });
+    } catch (e) { console.warn('remote backup failed', e); }
+  }
+
+  /* ───────────────────────── 날짜 / 수치 세트 ───────────────────────── */
+  function baseDate() {
+    if (CFG.BASE_DATE) { const [y, m, d] = CFG.BASE_DATE.split('-').map(Number); return new Date(y, m - 1, d); }
+    const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), n.getDate());
+  }
+  const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+  const addMonths = (d, n) => {
+    const x = new Date(d), day = x.getDate(); x.setDate(1); x.setMonth(x.getMonth() + n);
+    x.setDate(Math.min(day, new Date(x.getFullYear(), x.getMonth() + 1, 0).getDate())); return x;
+  };
+  const fmtFull = (d) => `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일`;
+  const fmtMD = (d) => `${d.getMonth() + 1}월 ${d.getDate()}일`;
+  const isoDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  function numberSet(trialIdx) {
+    const i = CFG.NUMBER_SET_MODE === 'fixed' ? 0 : trialIdx % CFG.NUMBER_SETS.length;
+    const s = CFG.NUMBER_SETS[i];
+    const today = baseDate();
+    const billing = addDays(today, s.billingOffsetDays);
+    const [jy, jm] = (s.joinedYM || '2025-03').split('-').map(Number);
+    const joined = new Date(jy, jm - 1, Math.min(billing.getDate(), new Date(jy, jm, 0).getDate()));
+    return { id: s.id, today, billing, last: addDays(billing, -1), plusMonth: addDays(addMonths(billing, 1), -1), joined, email: s.email || 'member@streamon.example' };
+  }
+  const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토'];
+  const fmtToday = (d) => `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일 ${WEEKDAY[d.getDay()]}요일`;
+
+  /* ───────────────────────── 조건 정의 ───────────────────────── */
+  const FLOW = {
+    1: ['summary', 'complete'],
+    2: ['reason', 'summary', 'complete'],
+    3: ['reason', 'offers', 'summary', 'complete'],
+    4: ['reason', 'offers', 'summary', 'confirm', 'complete'],
+  };
+  const hasReason = (c) => c >= 2, hasOffers = (c) => c >= 3, hasConfirm = (c) => c === 4;
+  const SCREENS = ['home', 'account', 'account_security', 'account_devices', 'account_profile', 'membership', 'manage', 'reason', 'offers', 'popup_pause', 'popup_plan', 'summary', 'confirm', 'complete'];
+  const SCREEN_LABEL = {
+    home: '홈', account: '나의 계정(개요)', account_security: '나의 계정(보안)', account_devices: '나의 계정(디바이스)', account_profile: '나의 계정(프로필)',
+    membership: '나의 멤버십', manage: '구독 관리', reason: '해지 사유 선택', offers: '유지 대안 제시', popup_pause: '일시정지 안내 팝업',
+    popup_plan: '요금제 변경 안내 팝업', summary: '해지 결과 요약', confirm: '재확인 팝업', complete: '해지 완료',
+  };
+  const REASONS = [
+    ['price', '요금이 부담돼요'], ['content', '볼 만한 콘텐츠가 부족해요'], ['usage', '자주 이용하지 않아요'],
+    ['otherService', '다른 서비스를 이용할 거예요'], ['other', '기타'],
+  ];
+
+  /* ───────────────────────── 아이콘 ───────────────────────── */
+  const svg = (p, s = 22) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+  const ICON = {
+    search: svg('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>'),
+    bell: svg('<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>'),
+    chevron: svg('<path d="m9 6 6 6-6 6"/>', 18),
+    back: svg('<path d="m15 6-6 6 6 6"/>', 18),
+    check: svg('<path d="m5 12 5 5L20 7"/>', 36),
+    play: svg('<path d="M7 4v16l13-8z" fill="currentColor"/>', 18),
+    info: svg('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>', 18),
+  };
+
+  /* ───────────────────────── 서비스 화면 렌더링 ───────────────────────── */
+  // ctx: { screen, cond, set, overlay, menuOpen, reason, thumb }
+  function svcHeader(ctx) {
+    const on = (s) => (ctx.screen === s ? ' on' : '');
+    return `<header class="svc-header">
+      <div class="svc-logo" data-act="go:home" data-label="로고">StreamOn</div>
+      <nav class="svc-nav">
+        <a class="${on('home')}" data-act="go:home" data-label="홈">홈</a>
+        <a data-act="dead:시리즈">시리즈</a><a data-act="dead:영화">영화</a><a data-act="dead:내가 찜한 리스트">내가 찜한 리스트</a>
+      </nav>
+      <div class="svc-right">
+        <span class="svc-icon" data-act="dead:검색">${ICON.search}</span>
+        <span class="svc-icon" data-act="dead:알림">${ICON.bell}</span>
+        <div class="svc-profile" data-act="profile-menu" data-label="프로필 아이콘"><span class="svc-avatar"></span><span class="svc-caret">▾</span></div>
+        ${ctx.menuOpen ? `<div class="svc-menu">
+          <a data-act="dead:프로필 관리">프로필 관리</a>
+          <a data-act="go:account" data-label="나의 계정">나의 계정</a>
+          <a data-act="dead:고객센터">고객센터</a>
+          <hr><a data-act="dead:로그아웃">StreamOn에서 로그아웃</a></div>` : ''}
+      </div>
+    </header>`;
+  }
+
+  const POSTERS = [
+    ['고요한 항로', 'linear-gradient(135deg,#1d3557,#457b9d)'], ['한밤의 레시피', 'linear-gradient(135deg,#6a040f,#e85d04)'], ['유리 정원', 'linear-gradient(135deg,#2d6a4f,#95d5b2)'],
+    ['열두 번째 겨울', 'linear-gradient(135deg,#3c096c,#9d4edd)'], ['파도 위의 집', 'linear-gradient(135deg,#023e8a,#48cae4)'], ['오후 네 시', 'linear-gradient(135deg,#7f5539,#ddb892)'],
+    ['북극성 탐정', 'linear-gradient(135deg,#212529,#6c757d)'], ['서울 산책', 'linear-gradient(135deg,#9d0208,#f48c06)'], ['작은 우주', 'linear-gradient(135deg,#10002b,#5a189a)'],
+    ['푸른 시간표', 'linear-gradient(135deg,#0b525b,#56cfe1)'], ['마지막 정류장', 'linear-gradient(135deg,#432818,#bb9457)'], ['우리의 계절', 'linear-gradient(135deg,#386641,#a7c957)'],
+  ];
+  function shelf(title, from) {
+    const items = POSTERS.slice(from, from + 6);
+    return `<section class="svc-shelf"><h3>${title}</h3><div class="svc-row">${items.map(([t, bg]) => `<div class="svc-tile" data-act="dead:${esc(t)}" style="background:${bg}"><span>${esc(t)}</span></div>`).join('')}</div></section>`;
+  }
+  function pageHome() {
+    return `<section class="svc-hero">
+      <div class="svc-hero-copy">
+        <div class="svc-badge">STREAMON 오리지널 시리즈</div>
+        <h1>고요한 항로</h1>
+        <p>폭풍이 지나간 항구 마을, 마지막 등대지기가 남긴 항해 일지를 따라가는 여섯 편의 이야기.</p>
+        <div class="svc-hero-btns"><button class="svc-btn light" data-act="dead:재생">${ICON.play} 재생</button><button class="svc-btn ghost" data-act="dead:상세 정보">상세 정보</button></div>
+      </div>
+    </section>
+    <div class="svc-shelves">${shelf('지금 뜨는 콘텐츠', 0)}${shelf('StreamOn에서만 볼 수 있어요', 6)}</div>`;
+  }
+  function accountLayout(ctx, inner) {
+    const items = [['account', '개요'], ['membership', '나의 멤버십'], ['account_security', '보안'], ['account_devices', '디바이스'], ['account_profile', '프로필']];
+    return `<div class="svc-account">
+      <aside class="svc-side">
+        ${items.map(([id, l]) => `<a class="${ctx.screen === id ? 'on' : ''}" data-act="go:${id}" data-label="좌측 메뉴 ${l}">${l}</a>`).join('')}
+      </aside>
+      <div class="svc-main">${inner}</div>
+    </div>`;
+  }
+  const kv = (k, v, sub) => `<div class="svc-kv"><span>${k}</span><div class="svc-kv-r"><strong>${v}</strong>${sub ? `<small>${sub}</small>` : ''}</div></div>`;
+  function pageAccount(ctx) {
+    return accountLayout(ctx, `<h1 class="svc-h1">계정</h1>
+      <div class="svc-card">
+        <h2>계정 정보</h2>
+        ${kv('이메일', ctx.set.email)}${kv('회원 가입일', fmtFull(ctx.set.joined))}${kv('비밀번호', '••••••••')}
+      </div>
+      <div class="svc-card">
+        <h2>멤버십</h2>
+        <p class="svc-muted">${SVC.plan} 멤버십을 이용하고 있어요.</p>
+        <a class="svc-link" data-act="go:membership" data-label="개요 - 멤버십 보기">멤버십 보기 ${ICON.chevron}</a>
+      </div>`);
+  }
+  function pageAccountSub(ctx) {
+    const map = {
+      account_security: ['보안', [['비밀번호', '마지막 변경 2026년 6월 14일'], ['2단계 인증', '사용 안 함'], ['로그인 기록', '최근 30일 동안 3개 기기']]],
+      account_devices: ['디바이스', [['거실 TV', '마지막 시청 어제'], ['MacBook', '마지막 시청 3일 전'], ['iPhone', '마지막 시청 오늘']]],
+      account_profile: ['프로필', [['나', '기본 프로필'], ['가족', '어린이용 프로필 아님'], ['프로필 추가', '최대 5개까지 만들 수 있어요']]],
+    };
+    const [t, rows] = map[ctx.screen];
+    return accountLayout(ctx, `<h1 class="svc-h1">${t}</h1><div class="svc-card">${rows.map(([a, b]) => `<div class="svc-listrow" data-act="dead:${esc(t)} ${esc(a)}"><div><strong>${a}</strong><p class="svc-muted">${b}</p></div>${ICON.chevron}</div>`).join('')}</div>`);
+  }
+  function pageMembership(ctx) {
+    return accountLayout(ctx, `<h1 class="svc-h1">나의 멤버십</h1>
+      <div class="svc-card svc-plan">
+        <div class="svc-plan-top"><div><div class="svc-chip">이용 중</div><h2>${SVC.plan} 멤버십</h2></div><div class="svc-price">월 ${won(SVC.price)}</div></div>
+        <ul class="svc-feat"><li>광고 없이 시청</li><li>동시 접속 2대</li><li>Full HD 화질</li></ul>
+        ${kv('다음 결제일', fmtFull(ctx.set.billing))}${kv('결제 수단', `카드 •••• ${SVC.card}`)}
+        <div class="svc-actions end"><button class="svc-btn primary" data-act="go:manage" data-label="구독 관리 버튼">구독 관리</button></div>
+      </div>`);
+  }
+  function pageManage(ctx) {
+    return accountLayout(ctx, `<a class="svc-back" data-act="back:membership" data-label="돌아가기">${ICON.back} 나의 멤버십</a>
+      <h1 class="svc-h1">구독 관리</h1>
+      <div class="svc-card">
+        <div class="svc-listrow" data-act="dead:멤버십 변경"><div><strong>멤버십 변경</strong><p class="svc-muted">현재 ${SVC.plan} · 월 ${won(SVC.price)}</p></div>${ICON.chevron}</div>
+        <div class="svc-listrow" data-act="dead:결제 수단 변경"><div><strong>결제 수단 변경</strong><p class="svc-muted">카드 •••• ${SVC.card}</p></div>${ICON.chevron}</div>
+        <div class="svc-listrow" data-act="dead:결제 내역"><div><strong>결제 내역</strong><p class="svc-muted">최근 결제 ${fmtFull(addMonths(ctx.set.billing, -1))}</p></div>${ICON.chevron}</div>
+      </div>
+      <div class="svc-card">
+        <div class="svc-listrow plain"><div><strong>구독 해지</strong><p class="svc-muted">멤버십을 더 이상 이용하지 않으려면 해지할 수 있어요.</p></div>
+        <button class="svc-btn secondary" data-act="begin-cancel" data-label="구독 해지하기 버튼">구독 해지하기</button></div>
+      </div>`);
+  }
+  function flowWrap(inner, backTo, backLabel = '돌아가기') {
+    return `<div class="svc-flow">${backTo ? `<a class="svc-back" data-act="back:${backTo}" data-label="돌아가기">${ICON.back} ${backLabel}</a>` : ''}${inner}</div>`;
+  }
+  function pageReason(ctx) {
+    return flowWrap(`<h1 class="svc-h1">${SVC.name}을 해지하는 가장 큰 이유는 무엇인가요?</h1>
+      <p class="svc-muted">하나를 선택해 주세요.</p>
+      <div class="svc-radios">${REASONS.map(([v, l]) => `<div class="svc-radio${ctx.reason === v ? ' on' : ''}" data-act="reason:${v}" data-label="사유 ${l}"><span class="dot"></span>${l}</div>`).join('')}</div>
+      <div class="svc-actions end"><button class="svc-btn primary" data-act="reason-next" data-label="다음" ${ctx.reason ? '' : 'aria-disabled="true"'}>다음</button></div>`, 'manage');
+  }
+  function pageOffers(ctx) {
+    return flowWrap(`<h1 class="svc-h1">해지하기 전에 이런 방법도 있어요</h1>
+      <div class="svc-offer">
+        <div><h2>멤버십 일시정지</h2><p class="svc-muted">최대 ${SVC.pauseMaxMonths}개월 동안 쉬어갈 수 있어요. 기간 중에는 요금이 청구되지 않고, 시청 기록과 찜 목록은 그대로 유지돼요.</p></div>
+        <button class="svc-btn secondary" data-act="alt:pause" data-label="일시정지 알아보기">일시정지 알아보기</button>
+      </div>
+      <div class="svc-offer">
+        <div><h2>요금제 변경</h2><p class="svc-muted">${SVC.adPlanName}로 바꾸면 월 ${won(SVC.adPlanPrice)}으로 이용할 수 있어요.</p></div>
+        <button class="svc-btn secondary" data-act="alt:plan" data-label="요금제 변경 알아보기">요금제 변경 알아보기</button>
+      </div>
+      <div class="svc-offer">
+        <div><h2>그래도 해지할래요</h2><p class="svc-muted">해지 절차를 계속 진행해요.</p></div>
+        <button class="svc-btn secondary" data-act="continue-cancel" data-label="해지 계속하기">해지 계속하기</button>
+      </div>`, 'reason');
+  }
+  function pageSummary(ctx) {
+    const backTo = ctx.cond === 1 ? 'manage' : ctx.cond === 2 ? 'reason' : 'offers';
+    return flowWrap(`<h1 class="svc-h1">멤버십을 해지하시겠어요?</h1>
+      <p class="svc-muted">해지하면 아래와 같이 바뀌어요.</p>
+      <div class="svc-card">
+        ${kv('이용 가능 기간', `${fmtFull(ctx.set.last)}까지`)}
+        ${kv('다음 결제', '없음', `${fmtFull(ctx.set.billing)}에 결제 예정이던 ${won(SVC.price)}이 청구되지 않아요.`)}
+      </div>
+      <div class="svc-actions"><button class="svc-btn secondary" data-act="back:${backTo}" data-label="돌아가기 버튼">돌아가기</button><button class="svc-btn primary" data-act="summary-confirm" data-label="해지 완료하기">해지 완료하기</button></div>`, backTo);
+  }
+  function pageComplete() {
+    return `<div class="svc-flow center">
+      <div class="svc-done">${ICON.check}</div>
+      <h1 class="svc-h1">멤버십을 해지했어요.</h1>
+      <p class="svc-muted">언제든 다시 이용할 수 있어요.</p>
+      <div class="svc-actions center"><button class="svc-btn primary" data-act="complete-home" data-label="홈으로">홈으로</button></div>
+    </div>`;
+  }
+  function overlayHTML(ctx) {
+    if (ctx.overlay === 'popup_pause') {
+      return modal(`<h2>멤버십 일시정지 안내</h2>
+        <p class="svc-muted">1개월부터 최대 ${SVC.pauseMaxMonths}개월까지 일시정지할 수 있어요.</p>
+        ${kv('일시정지 기간 요금', '청구되지 않아요')}${kv('시청 기록 · 찜 목록', '그대로 유지돼요')}${kv('재개', '정한 기간이 끝나면 자동으로 다시 시작돼요')}
+        <p class="svc-note">${ICON.info} 지금 멤버십은 바뀌지 않았어요. 돌아가서 원하는 방법을 선택해 주세요.</p>
+        <div class="svc-actions end"><button class="svc-btn primary" data-act="alt-close" data-label="팝업 돌아가기">돌아가기</button></div>`);
+    }
+    if (ctx.overlay === 'popup_plan') {
+      return modal(`<h2>요금제 변경 안내</h2>
+        <p class="svc-muted">${SVC.adPlanName}는 광고가 포함된 요금제예요.</p>
+        ${kv('월 요금', won(SVC.adPlanPrice))}${kv('광고', '콘텐츠 시청 중 광고 포함')}${kv('화질 · 동시 접속', `Full HD · 2대`)}
+        <p class="svc-note">${ICON.info} 지금 멤버십은 바뀌지 않았어요. 돌아가서 원하는 방법을 선택해 주세요.</p>
+        <div class="svc-actions end"><button class="svc-btn primary" data-act="alt-close" data-label="팝업 돌아가기">돌아가기</button></div>`);
+    }
+    if (ctx.overlay === 'confirm') {
+      return modal(`<h2 class="center">정말 해지하시겠어요?</h2>
+        <div class="svc-actions center"><button class="svc-btn secondary" data-act="confirm-cancel" data-label="재확인 취소">취소</button><button class="svc-btn primary" data-act="confirm-ok" data-label="재확인 해지">해지</button></div>`, 'small');
+    }
+    return '';
+  }
+  const modal = (inner, cls = '') => `<div class="svc-scrim"><div class="svc-modal ${cls}" role="dialog" aria-modal="true">${inner}</div></div>`;
+
+  function servicePage(ctx) {
+    const s = ctx.screen;
+    let body;
+    if (s === 'home') body = pageHome(ctx);
+    else if (s === 'account') body = pageAccount(ctx);
+    else if (s.startsWith('account_')) body = pageAccountSub(ctx);
+    else if (s === 'membership') body = pageMembership(ctx);
+    else if (s === 'manage') body = pageManage(ctx);
+    else if (s === 'reason') body = pageReason(ctx);
+    else if (s === 'offers') body = pageOffers(ctx);
+    else if (s === 'summary') body = pageSummary(ctx);
+    else if (s === 'complete') body = pageComplete(ctx);
+    return `<div class="svc">${svcHeader(ctx)}<main class="svc-body">${body}</main>${overlayHTML(ctx)}</div>`;
+  }
+
+  // 설문용 캡처: 실제 화면을 축소 렌더링 (클릭 불가)
+  function thumb(screen, ctx, scale, overlay = null) {
+    const w = 1280, h = 800;
+    const c = { ...ctx, screen, overlay, menuOpen: false, reason: screen === 'reason' ? null : ctx.reason };
+    return `<div class="thumb" style="width:${w * scale}px;height:${h * scale}px" aria-hidden="true"><div class="thumb-inner" inert style="width:${w}px;height:${h}px;transform:scale(${scale})">${servicePage(c)}</div></div>`;
+  }
+  function captureFor(key, ctx, scale) {
+    if (key === 'find') {
+      const s = scale / 2;
+      return `<div class="thumb-grid">${['home', 'account', 'membership', 'manage'].map((id) => thumb(id, ctx, s)).join('')}</div>`;
+    }
+    if (key === 'confirm') return thumb('summary', ctx, scale, 'confirm');
+    return thumb(key, ctx, scale);
+  }
+
+  /* ───────────────────────── 과업 런타임 / 행동 기록 ───────────────────────── */
+  let S = null;    // 현재 세션 (DB.sessions[code])
+  let RT = null;   // 현재 과업 런타임
+  let VIEW = { stage: 'admin' };
+  let FORM = {};
+  let toastTimer = null;
+
+  function curTrial() { return S && S.trials[S.trials.length - 1]; }
+  function log(type, detail = {}) {
+    if (!RT) return;
+    RT.trial.events.push({ t: Math.round(performance.now() - RT.t0), ts: new Date().toISOString(), type, screen: RT.screen, overlay: RT.overlay || '', ...detail });
+  }
+  function segSwitch(key) {
+    const now = performance.now();
+    if (RT.seg) {
+      const d = now - RT.segT;
+      RT.dwell[RT.seg] = (RT.dwell[RT.seg] || 0) + d;
+      log('segment_end', { segment: RT.seg, dwell_ms: Math.round(d) });
+    }
+    RT.seg = key; RT.segT = now;
+    if (key) log('segment_start', { segment: key });
+  }
+  function persistRT() {
+    if (!RT || !S) return;
+    RT.trial.runtime = { dwell: RT.dwell, visits: RT.visits, counters: RT.counters };
+    if (!S.preview) saveDB();
+  }
+
+  function startTrial() {
+    const idx = S.trials.length; // 0-based
+    const cond = S.orderSeq[idx];
+    const set = numberSet(idx);
+    // U1 날짜 선택지 순서를 시행마다 섞어 '정답은 늘 n번째' 식의 위치 학습을 막는다. '잘 모르겠다'는 항상 마지막.
+    set.u1Order = shuffleArr(['today', 'last_day', 'plus_month']);
+    const trial = {
+      index: idx + 1, condition: cond, numberSet: set.id, u1Order: set.u1Order.join('|'), billingDate: isoDate(set.billing), lastDay: isoDate(set.last), today: isoDate(set.today),
+      startedAt: new Date().toISOString(), restarts: S._pendingRestart || 0, events: [], metrics: null, survey: null,
+    };
+    delete S._pendingRestart;
+    S.trials.push(trial);
+    RT = {
+      trial, cond, set, t0: performance.now(), screen: null, overlay: null, seg: null, segT: 0, stack: [], menuOpen: false, reason: null,
+      dwell: {}, visits: {}, counters: { clicks_total: 0, clicks_interactive: 0, clicks_inert: 0, dead_menu: 0, back_inapp: 0, back_browser: 0, alt_open_pause: 0, alt_open_plan: 0, confirm_open: 0, confirm_cancel: 0, cancel_entries: 0, reason_changes: 0, profile_menu_open: 0 },
+      firstCancelT: null, completeT: null,
+    };
+    log('task_start', { condition: cond, number_set: set.id });
+    VIEW = { stage: 'service' };
+    history.pushState({ svc: true }, '');
+    go('home', { source: 'task_start' });
+  }
+
+  function go(screen, { back = false, source = 'click' } = {}) {
+    if (!back && RT.screen && RT.screen !== screen) RT.stack.push(RT.screen);
+    if (back) { const i = RT.stack.lastIndexOf(screen); RT.stack = i >= 0 ? RT.stack.slice(0, i) : []; }
+    RT.screen = screen; RT.overlay = null; RT.menuOpen = false;
+    if (screen === 'reason') RT.reason = null; // 사유 화면에 다시 들어오면 새로 선택
+    RT.visits[screen] = (RT.visits[screen] || 0) + 1;
+    segSwitch(screen);
+    log('screen_view', { back, source });
+    if (screen === 'complete' && RT.completeT == null) { RT.completeT = performance.now(); log('task_complete'); }
+    renderService();
+    persistRT();
+    window.scrollTo(0, 0);
+  }
+  function openOverlay(key) { RT.overlay = key; RT.visits[key] = (RT.visits[key] || 0) + 1; segSwitch(key); log('overlay_open', { segment: key }); renderService(); persistRT(); }
+  function closeOverlay(how) { const k = RT.overlay; RT.overlay = null; segSwitch(RT.screen); log('overlay_close', { segment: k, how }); renderService(); persistRT(); }
+
+  function flowNext(from) {
+    const f = FLOW[RT.cond];
+    return f[f.indexOf(from) + 1];
+  }
+
+  function handleServiceAct(act, el) {
+    const [cmd, arg] = act.split(/:(.*)/s);
+    if (cmd !== 'profile-menu' && RT.menuOpen && cmd !== 'go') { RT.menuOpen = false; }
+    switch (cmd) {
+      case 'go': go(arg); break;
+      case 'back': RT.counters.back_inapp++; log('back_inapp', { to: arg }); go(arg, { back: true, source: 'back_inapp' }); break;
+      case 'dead': RT.counters.dead_menu++; log('dead_menu', { label: arg }); toast('준비 중인 메뉴예요.'); renderService(); break;
+      case 'profile-menu': RT.menuOpen = !RT.menuOpen; if (RT.menuOpen) { RT.counters.profile_menu_open++; log('profile_menu_open'); } renderService(); break;
+      case 'begin-cancel':
+        RT.counters.cancel_entries++;
+        if (RT.firstCancelT == null) RT.firstCancelT = performance.now();
+        log('cancel_flow_start', { entry: RT.counters.cancel_entries });
+        go(FLOW[RT.cond][0]); break;
+      case 'reason':
+        if (RT.reason && RT.reason !== arg) RT.counters.reason_changes++;
+        RT.reason = arg; log('reason_select', { value: arg }); renderService(); break;
+      case 'reason-next': if (RT.reason) { RT.trial.reasonSelected = RT.reason; go(flowNext('reason')); } break;
+      case 'alt':
+        // 피드백 반영: 대안 선택은 오선택이 아니라 탐색 행동으로 기록
+        RT.counters['alt_open_' + arg]++; log('explore_alternative', { alternative: arg }); openOverlay('popup_' + arg); break;
+      case 'alt-close': closeOverlay('back_button'); break;
+      case 'continue-cancel': go(flowNext('offers')); break;
+      case 'summary-confirm':
+        if (hasConfirm(RT.cond)) { RT.counters.confirm_open++; openOverlay('confirm'); }
+        else go('complete');
+        break;
+      case 'confirm-cancel':
+        // 피드백 반영: 재확인 취소는 오선택이 아니라 탐색 행동으로 기록
+        RT.counters.confirm_cancel++; log('explore_confirm_cancel'); closeOverlay('cancel'); break;
+      case 'confirm-ok': log('confirm_ok'); go('complete'); break;
+      case 'complete-home': finishTrial(); break;
+      default: break;
+    }
+  }
+
+  function computeMetrics() {
+    const c = RT.counters;
+    const m = {
+      total_time_ms: Math.round(RT.completeT - RT.t0), // 과업 시작(홈 표시) → 해지 완료 화면 표시
+      nav_time_ms: RT.firstCancelT == null ? '' : Math.round(RT.firstCancelT - RT.t0), // 홈 → 첫 '구독 해지하기' 클릭
+      flow_time_ms: RT.firstCancelT == null ? '' : Math.round(RT.completeT - RT.firstCancelT), // 첫 '구독 해지하기' 클릭 → 완료
+      ...c,
+      back_total: c.back_inapp + c.back_browser,
+      explore_total: c.alt_open_pause + c.alt_open_plan + c.confirm_cancel,
+      reason_selected: RT.trial.reasonSelected || '',
+    };
+    for (const s of SCREENS) {
+      m['dwell_' + s + '_ms'] = Math.round(RT.dwell[s] || 0);
+      m['visits_' + s] = RT.visits[s] || 0;
+    }
+    return m;
+  }
+
+  function finishTrial() {
+    segSwitch(null);
+    log('task_end');
+    RT.trial.metrics = computeMetrics();
+    RT.trial.finishedAt = new Date().toISOString();
+    delete RT.trial.runtime;
+    S.stage = 'post';
+    const done = { ctx: { cond: RT.cond, set: RT.set, reason: null } };
+    RT = null;
+    if (!S.preview) { saveDB(); remoteBackup(S, 'trial_' + curTrial().index); }
+    FORM = {};
+    VIEW = { stage: 'post', page: 0, ctx: done.ctx };
+    render();
+  }
+
+  /* 클릭 기록 (서비스 화면 전체) */
+  app.addEventListener('click', (e) => {
+    if (VIEW.stage !== 'service' || !RT) return;
+    e.stopPropagation();
+    const adm = e.target.closest('[data-admin]');
+    if (adm) { onAdmin(adm.dataset.admin, adm); return; }
+    const el = e.target.closest('[data-act]');
+    RT.counters.clicks_total++;
+    const x = Math.round(e.clientX), y = Math.round(e.clientY);
+    const disabled = !!(el && el.getAttribute('aria-disabled') === 'true');
+    if (el && !disabled && !el.closest('[inert]')) {
+      RT.counters.clicks_interactive++;
+      log('click', { act: el.dataset.act, label: el.dataset.label || el.textContent.trim().slice(0, 30), x, y });
+      handleServiceAct(el.dataset.act, el);
+    } else {
+      RT.counters.clicks_inert++;
+      log('click_inert', { label: (e.target.textContent || '').trim().slice(0, 30), x, y, disabled });
+      if (RT.menuOpen && !e.target.closest('.svc-menu')) { RT.menuOpen = false; renderService(); }
+    }
+  }, true);
+
+  /* 브라우저 뒤로 가기: 직전 화면으로 이동하고 되돌아가기로 기록 */
+  window.addEventListener('popstate', () => {
+    if (VIEW.stage === 'service' && RT) {
+      history.pushState({ svc: true }, '');
+      RT.counters.back_browser++;
+      if (RT.overlay) { log('back_browser', { to: RT.screen }); closeOverlay('browser_back'); return; }
+      const prev = RT.stack[RT.stack.length - 1];
+      log('back_browser', { to: prev || '' });
+      if (prev && RT.screen !== 'complete') go(prev, { back: true, source: 'back_browser' });
+      return;
+    }
+    if (['pre', 'post', 'final', 'practice', 'task', 'between', 'intro'].includes(VIEW.stage)) history.pushState({ s: true }, '');
+  });
+  window.addEventListener('beforeunload', (e) => {
+    if (S && !S.preview && S.status === 'in_progress') { e.preventDefault(); e.returnValue = ''; }
+  });
+  // 진행자 비상 메뉴: Ctrl + Shift + X
+  window.addEventListener('keydown', (e) => {
+    if (e.ctrlKey && e.shiftKey && (e.key === 'X' || e.key === 'x')) {
+      if (confirm('진행자 화면으로 나갈까요? 진행 중인 과업은 기록이 중단되고, 이어하기 시 이 과업부터 다시 시작해요.')) abortToAdmin();
+    }
+  });
+
+  function toast(msg) {
+    let t = document.getElementById('toast');
+    if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.appendChild(t); }
+    t.textContent = msg; t.className = 'show';
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.className = ''; }, 1500);
+  }
+
+  function renderService() {
+    app.className = 'mode-service';
+    const ctx = { screen: RT.screen, cond: RT.cond, set: RT.set, overlay: RT.overlay, menuOpen: RT.menuOpen, reason: RT.reason };
+    app.innerHTML = servicePage(ctx) + (S.preview ? `<div class="preview-bar">미리보기 · C${RT.cond} · 기록 저장 안 함 <button data-admin="exit-preview">진행자 화면으로</button></div>` : '');
+  }
+
+  /* ───────────────────────── 설문 컴포넌트 ───────────────────────── */
+  function qLikert(id, label, lo, hi, mid) {
+    const v = FORM[id];
+    return `<div class="q" data-qid="${id}"><div class="q-label">${label}</div>
+      <div class="likert">${[1, 2, 3, 4, 5, 6, 7].map((n) => `<button type="button" class="lk${String(v) === String(n) ? ' on' : ''}" data-q="${id}" data-v="${n}">${n}</button>`).join('')}</div>
+      <div class="likert-anchor"><span>1 ${lo}</span>${mid ? `<span>4 ${mid}</span>` : ''}<span>7 ${hi}</span></div></div>`;
+  }
+  function qSingle(id, label, options, cls = '') {
+    return `<div class="q" data-qid="${id}"><div class="q-label">${label}</div><div class="opts ${cls}">${options.map(([v, l]) => `<button type="button" class="opt${FORM[id] === v ? ' on' : ''}" data-q="${id}" data-v="${esc(v)}"><span class="dot"></span>${l}</button>`).join('')}</div></div>`;
+  }
+  function qMulti(id, label, options, exclusive) {
+    const sel = FORM[id] || [];
+    return `<div class="q" data-qid="${id}"><div class="q-label">${label}</div><div class="opts">${options.map(([v, l]) => `<button type="button" class="opt multi${sel.includes(v) ? ' on' : ''}" data-q="${id}" data-v="${esc(v)}" data-multi="1" ${v === exclusive ? 'data-exclusive="1"' : ''}><span class="box"></span>${l}</button>`).join('')}</div></div>`;
+  }
+  function qText(id, label, placeholder = '', rows = 2) {
+    return `<div class="q" data-qid="${id}"><div class="q-label">${label}</div><textarea data-qt="${id}" rows="${rows}" placeholder="${esc(placeholder)}">${esc(FORM[id] || '')}</textarea></div>`;
+  }
+  function qNumber(id, label, unit) {
+    return `<div class="q" data-qid="${id}"><div class="q-label">${label}</div><div class="num"><input type="number" inputmode="numeric" min="1" max="120" data-qt="${id}" value="${esc(FORM[id] || '')}"> <span>${unit}</span></div></div>`;
+  }
+  const filled = (v) => (Array.isArray(v) ? v.length > 0 : v !== undefined && v !== null && String(v).trim() !== '');
+  function validate(ids) {
+    const missing = ids.filter((id) => !filled(FORM[id]));
+    document.querySelectorAll('.q.missing').forEach((n) => n.classList.remove('missing'));
+    missing.forEach((id) => { const n = document.querySelector(`[data-qid="${id}"]`); if (n) n.classList.add('missing'); });
+    const err = document.getElementById('form-error');
+    if (missing.length) {
+      if (err) err.textContent = '응답하지 않은 문항이 있어요. 표시된 문항에 응답해 주세요.';
+      const first = document.querySelector('.q.missing'); if (first) first.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return false;
+    }
+    return true;
+  }
+  function studyShell(kicker, title, desc, body, actions) {
+    return `<div class="study"><div class="study-top"><span class="study-brand">사용 경험 조사</span>${S && !S.preview ? `<span class="study-code">${esc(S.code)}</span>` : ''}</div>
+      <div class="study-main"><div class="kicker">${kicker}</div><h1>${title}</h1>${desc ? `<p class="desc">${desc}</p>` : ''}${body}
+      <p id="form-error" class="form-error" role="alert"></p><div class="study-actions">${actions}</div></div></div>`;
+  }
+
+  app.addEventListener('click', (e) => {
+    if (VIEW.stage === 'service') return;
+    const b = e.target.closest('[data-q]');
+    if (b) {
+      const id = b.dataset.q, v = b.dataset.v;
+      if (b.dataset.multi) {
+        let sel = FORM[id] || [];
+        if (b.dataset.exclusive) sel = sel.includes(v) ? [] : [v];
+        else { sel = sel.filter((x) => x !== document.querySelector(`[data-q="${id}"][data-exclusive]`)?.dataset.v); sel = sel.includes(v) ? sel.filter((x) => x !== v) : [...sel, v]; }
+        FORM[id] = sel;
+      } else FORM[id] = /^\d+$/.test(v) && b.classList.contains('lk') ? Number(v) : v;
+      const y = window.scrollY; render(); window.scrollTo(0, y);
+      return;
+    }
+    const n = e.target.closest('[data-nav]');
+    if (n) { onNav(n.dataset.nav, n); return; }
+    const a = e.target.closest('[data-admin]');
+    if (a) onAdmin(a.dataset.admin, a);
+  });
+  app.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('.cap[data-q]')) { e.preventDefault(); e.target.click(); }
+  });
+  app.addEventListener('input', (e) => {
+    const t = e.target.closest('[data-qt]');
+    if (t) FORM[t.dataset.qt] = t.value;
+  });
+
+  /* ───────────────────────── 단계별 화면 ───────────────────────── */
+  function render() {
+    if (VIEW.stage === 'service') return renderService();
+    app.className = VIEW.stage === 'admin' ? 'mode-admin' : 'mode-study';
+    const tt = document.getElementById('toast'); if (tt) tt.className = '';
+    const f = STAGES[VIEW.stage];
+    app.innerHTML = f();
+  }
+
+  const P_OPTS = {
+    P2: [['male', '남'], ['female', '여'], ['none', '응답하지 않음']],
+    P3: [['0', '0개'], ['1', '1개'], ['2', '2개'], ['3', '3개'], ['4+', '4개 이상']],
+    P4: [['0', '0회'], ['1', '1회'], ['2-3', '2~3회'], ['4+', '4회 이상']],
+    P6: [['reason', '해지 사유 선택'], ['alternative', '일시정지·요금제 변경 안내'], ['confirm', "'정말 해지할까요?' 재확인"], ['dontremember', '기억나지 않음']],
+  };
+  const U1_ABSTRACT = [['last_day', '현재 결제 기간의 마지막 날까지'], ['today', '오늘 바로 종료된다'], ['plus_month', '다음 결제일 이후 한 달 더'], ['unknown', '잘 모르겠다']];
+  const U2_OPTS = [['no', '청구되지 않는다'], ['yes', '청구된다'], ['unknown', '잘 모르겠다']];
+  const D_LABEL = { find: '해지 메뉴 찾기 (홈 → 나의 계정 → 나의 멤버십 → 구독 관리)', reason: '해지 사유 선택', offers: '유지 대안 제시', summary: '해지 결과 요약', confirm: '재확인 팝업', none: '불편했던 화면 없음' };
+  const N_SCREENS = [['reason', '① 해지 사유 선택'], ['offers', '② 유지 대안 제시 (일시정지 · 요금제 변경)'], ['confirm', '③ 재확인 팝업']];
+
+  function u1Options(set) {
+    if (CFG.U1_FORMAT === 'abstract') return U1_ABSTRACT;
+    const label = { today: `${fmtFull(set.today)} (오늘)까지`, last_day: `${fmtFull(set.last)}까지`, plus_month: `${fmtFull(set.plusMonth)}까지` };
+    const order = set.u1Order || ['today', 'last_day', 'plus_month'];
+    return [...order.map((k) => [k, label[k]]), ['unknown', '잘 모르겠다']];
+  }
+  function shuffleArr(a) {
+    const r = a.slice();
+    for (let i = r.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [r[i], r[j]] = [r[j], r[i]]; }
+    return r;
+  }
+  function dOptions(cond) {
+    return ['find', ...(hasReason(cond) ? ['reason'] : []), ...(hasOffers(cond) ? ['offers'] : []), 'summary', ...(hasConfirm(cond) ? ['confirm'] : [])];
+  }
+  function trialLabel() { const t = curTrial(); return `과업 ${t.index} / ${S.orderSeq.length}`; }
+
+  const STAGES = {
+    admin: renderAdmin,
+    intro: () => studyShell('안내', '구독 해지 과정 사용 경험 조사', '가상의 동영상 구독 서비스에서 구독을 해지하는 과업을 네 번 수행하고, 과업마다 짧은 설문에 응답해요.',
+      `<div class="card"><ul class="plain">
+        <li>약 20~30분이 걸려요.</li>
+        <li>실제 계정이나 결제 정보는 사용하지 않아요. 화면은 모두 연구용으로 만든 가상 서비스예요.</li>
+        <li>정답을 맞히는 시험이 아니에요. 평소 서비스를 이용하듯 화면을 읽고 진행해 주세요.</li>
+        <li>과업 중 화면 이동과 클릭, 걸린 시간이 자동으로 기록돼요. 이름 등 개인을 알아볼 수 있는 정보는 기록하지 않아요.</li>
+        <li>언제든 참여를 그만둘 수 있어요. 그만두고 싶으면 진행자에게 말씀해 주세요.</li>
+      </ul></div>`,
+      `<button class="btn primary" data-nav="intro-next">동의하고 시작하기</button>`),
+    pre: () => studyShell('사전 설문', '먼저 몇 가지를 여쭤볼게요', '', [
+      qNumber('P1', 'P1. 나이', '세'),
+      qSingle('P2', 'P2. 성별', P_OPTS.P2, 'row'),
+      qSingle('P3', 'P3. 현재 이용 중인 유료 구독 서비스 수', P_OPTS.P3, 'row'),
+      qSingle('P4', 'P4. 최근 1년간 구독을 직접 해지해 본 횟수', P_OPTS.P4, 'row'),
+      qLikert('P5', 'P5. 구독을 해지하면서 불편함을 겪은 적이 있다.', '전혀 그렇지 않다', '매우 그렇다', '보통'),
+      qMulti('P6', 'P6. 구독을 해지하면서 본 적 있는 화면을 모두 고르세요. (복수 선택)', P_OPTS.P6, 'dontremember'),
+    ].join(''), `<button class="btn primary" data-nav="pre-next">다음</button>`),
+    practice: () => studyShell('조작 연습', '응답 방법을 연습해 볼게요', '연습 응답은 저장되지 않아요. 아래 문항에 자유롭게 응답해 보세요.', [
+      qLikert('X1', '오늘 날씨는 얼마나 마음에 드세요?', '전혀 마음에 들지 않는다', '매우 마음에 든다', '보통'),
+      qSingle('X2', '평소 콘텐츠를 가장 많이 보는 기기는?', [['tv', 'TV'], ['pc', '컴퓨터'], ['phone', '휴대폰'], ['tablet', '태블릿']], 'row'),
+      qText('X3', '좋아하는 영화나 시리즈를 한 줄로 적어 보세요.', '예: 고요한 항로'),
+    ].join(''), `<button class="btn primary" data-nav="practice-next">연습 완료</button>`),
+    task: () => {
+      const t = S.trials.length + 1;
+      const today = numberSet(t - 1).today;
+      return studyShell(`과업 ${t} / ${S.orderSeq.length}`, '구독을 해지해 주세요', t > 1 ? '이번 과업은 다른 계정으로 진행해요. 앞선 과업과 계정 정보와 화면이 다를 수 있어요.' : '',
+        `<div class="card scenario">
+          <p class="muted">오늘은 ${fmtToday(today)}이에요.</p>
+          <p class="lead">당신은 <b>${SVC.name}</b> ${SVC.plan} 멤버십을 이용하고 있어요.</p>
+          <p>요즘 서비스를 자주 이용하지 않아서 멤버십을 해지하려고 해요.</p>
+          <p><b>홈 화면에서 시작해 멤버십을 해지해 주세요.</b> 해지가 끝나면 설문으로 넘어가요.</p>
+          <p class="muted">화면의 안내는 평소처럼 읽고 이용해 주세요. 실제 결제는 일어나지 않아요.</p>
+        </div>`, `<button class="btn primary" data-nav="task-start">과업 시작</button>`);
+    },
+    post: renderPost,
+    between: () => studyShell(trialLabel(), `${curTrial().index}번째 과업을 마쳤어요`, '잠시 쉬어도 괜찮아요. 준비되면 다음 과업을 시작해 주세요.',
+      `<div class="card"><p>다음 과업도 멤버십을 해지하는 과업이에요. 다음 과업은 다른 계정으로 진행해요.</p></div>`,
+      `<button class="btn primary" data-nav="between-next">다음 과업으로</button>`),
+    final: renderFinal,
+    end: () => studyShell('완료', '모든 과업을 마쳤어요', '참여해 주셔서 감사합니다. 진행자의 안내를 기다려 주세요.',
+      `<div class="card"><p>응답이 저장되었어요.</p></div>`, `<button class="btn ghost small" data-nav="to-admin">진행자 화면</button>`),
+  };
+
+  function renderPost() {
+    const ctx = VIEW.ctx, page = VIEW.page;
+    const k = trialLabel() + ' · 설문';
+    if (page === 0) {
+      return studyShell(k + ' 1/3', '방금 경험한 해지 절차는 어땠나요?', '방금 수행한 구독 해지 과정을 기준으로 답해 주세요.', [
+        qLikert('S1', 'S1. 방금 경험한 구독 해지 절차에 전반적으로 얼마나 만족하셨습니까?', '매우 불만족', '매우 만족', '보통'),
+        qLikert('S2', 'S2. 전반적으로 방금 해지 과업은 얼마나 어렵거나 쉬웠습니까?', '매우 어려움', '매우 쉬움'),
+      ].join(''), `<button class="btn primary" data-nav="post-next">다음</button>`);
+    }
+    if (page === 1) {
+      return studyShell(k + ' 2/3', '해지 결과를 어떻게 이해하셨나요?', '기억나는 내용을 기준으로 답해 주세요. 앞 화면으로 돌아가 확인할 수는 없어요.', [
+        qSingle('U1', 'U1. 방금 해지한 구독은 언제까지 이용할 수 있습니까?', u1Options(ctx.set)),
+        qSingle('U2', 'U2. 다음 정기 결제일에 요금이 청구됩니까?', U2_OPTS),
+      ].join(''), `<button class="btn primary" data-nav="post-next">다음</button>`);
+    }
+    const opts = dOptions(ctx.cond);
+    return studyShell(k + ' 3/3', '가장 불편했던 화면을 골라 주세요', '방금 해지 과정에서 본 화면이에요.', `
+      <div class="q" data-qid="D1"><div class="q-label">D1. 방금 해지 과정에서 가장 불편했던 화면은 무엇입니까?</div>
+      <div class="cap-grid">${opts.map((o) => `<div role="radio" tabindex="0" aria-checked="${FORM.D1 === o}" class="cap${FORM.D1 === o ? ' on' : ''}" data-q="D1" data-v="${o}">${captureFor(o, ctx, 0.23)}<span class="cap-label"><span class="dot"></span>${D_LABEL[o]}</span></div>`).join('')}
+        <div role="radio" tabindex="0" aria-checked="${FORM.D1 === 'none'}" class="cap none${FORM.D1 === 'none' ? ' on' : ''}" data-q="D1" data-v="none"><span class="cap-label"><span class="dot"></span>${D_LABEL.none}</span></div></div></div>
+      ${FORM.D1 && FORM.D1 !== 'none' ? qText('D2', 'D2. 그 화면이 불편했던 이유를 한 줄로 적어 주세요.', '예: 같은 내용을 여러 번 확인해야 해서 번거로웠어요') : ''}`,
+      `<button class="btn primary" data-nav="post-submit">응답 완료</button>`);
+  }
+
+  function renderFinal() {
+    const ctx = { cond: 4, set: numberSet(0), reason: null };
+    const page = VIEW.page;
+    if (page < N_SCREENS.length) {
+      const [key, label] = N_SCREENS[page];
+      const p = 'N_' + key + '_';
+      return studyShell(`최종 설문 ${page + 1}/${N_SCREENS.length + 1}`, label, '네 번의 과업을 모두 떠올리며 답해 주세요. 아래 화면은 해지 과정에서 본 화면이에요.', `
+        <div class="cap-big">${captureFor(key, ctx, 0.5)}</div>
+        ${qSingle(p + 'N1', 'N1. 이 화면이 해지 과정에 필요하다고 생각하십니까?', [['need', '필요하다'], ['revise', '수정하면 필요하다'], ['unnecessary', '필요하지 않다']], 'row')}
+        ${qText(p + 'N2', 'N2. 그렇게 생각한 이유를 한 줄로 적어 주세요.')}
+        ${FORM[p + 'N1'] === 'revise' ? qText(p + 'N3', 'N3. 어떻게 바꾸면 좋을까요?') : ''}`,
+        `<button class="btn primary" data-nav="final-next">다음</button>`);
+    }
+    return studyShell(`최종 설문 ${N_SCREENS.length + 1}/${N_SCREENS.length + 1}`, '마지막 질문이에요', '', qText('N4', 'N4. (선택) 해지 과정 전체에 대해 하고 싶은 말이 있다면 적어 주세요.', '', 4),
+      `<button class="btn primary" data-nav="final-submit">제출하기</button>`);
+  }
+
+  function onNav(cmd) {
+    if (cmd === 'to-admin') { S = null; VIEW = { stage: 'admin' }; render(); return; }
+    if (cmd === 'intro-next') { S.consentAt = new Date().toISOString(); FORM = {}; setStage('pre'); return; }
+    if (cmd === 'pre-next') {
+      const p1 = Number(FORM.P1);
+      if (!validate(['P1', 'P2', 'P3', 'P4', 'P5', 'P6'])) return;
+      if (!(p1 >= 10 && p1 <= 100)) { document.querySelector('[data-qid="P1"]').classList.add('missing'); document.getElementById('form-error').textContent = '나이를 숫자로 정확히 입력해 주세요.'; return; }
+      S.pre = { ...FORM, P1: p1 };
+      S.screening = { no_subscription_experience: FORM.P3 === '0' && FORM.P4 === '0' };
+      FORM = {};
+      setStage(CFG.PRACTICE ? 'practice' : 'task');
+      return;
+    }
+    if (cmd === 'practice-next') { FORM = {}; S.practiceDone = true; setStage('task'); return; }
+    if (cmd === 'task-start') { S.stage = 'service'; startTrial(); return; }
+    if (cmd === 'post-next') {
+      const need = VIEW.page === 0 ? ['S1', 'S2'] : ['U1', 'U2'];
+      if (!validate(need)) return;
+      VIEW.page++; render(); window.scrollTo(0, 0); return;
+    }
+    if (cmd === 'post-submit') {
+      const need = ['D1', ...(FORM.D1 && FORM.D1 !== 'none' ? ['D2'] : [])];
+      if (!validate(need)) return;
+      const t = curTrial();
+      t.survey = {
+        S1: FORM.S1, S2: FORM.S2, U1: FORM.U1, U1_correct: FORM.U1 === 'last_day' ? 1 : 0, U2: FORM.U2, U2_correct: FORM.U2 === 'no' ? 1 : 0,
+        U1_format: CFG.U1_FORMAT, U1_order: CFG.U1_FORMAT === 'date' ? (t.u1Order || '') : '', D1: FORM.D1, D1_options: dOptions(t.condition).join('|'), D2: FORM.D1 === 'none' ? '' : (FORM.D2 || '').trim(), answeredAt: new Date().toISOString(),
+      };
+      FORM = {};
+      if (S.preview) { S = null; VIEW = { stage: 'admin' }; render(); return; }
+      saveDB(); remoteBackup(S, 'survey_' + t.index);
+      setStage(S.trials.length < S.orderSeq.length ? 'between' : 'final');
+      return;
+    }
+    if (cmd === 'between-next') { setStage('task'); return; }
+    if (cmd === 'final-next') {
+      const [key] = N_SCREENS[VIEW.page]; const p = 'N_' + key + '_';
+      if (!validate([p + 'N1', p + 'N2', ...(FORM[p + 'N1'] === 'revise' ? [p + 'N3'] : [])])) return;
+      VIEW.page++; render(); window.scrollTo(0, 0); return;
+    }
+    if (cmd === 'final-submit') {
+      const fin = {};
+      for (const [key] of N_SCREENS) { const p = 'N_' + key + '_'; fin[key] = { N1: FORM[p + 'N1'], N2: (FORM[p + 'N2'] || '').trim(), N3: FORM[p + 'N1'] === 'revise' ? (FORM[p + 'N3'] || '').trim() : '' }; }
+      fin.N4 = (FORM.N4 || '').trim();
+      S.final = fin; S.status = 'completed'; S.completedAt = new Date().toISOString();
+      saveDB(); remoteBackup(S, 'completed');
+      if (CFG.AUTO_DOWNLOAD_ON_FINISH) exportSession(S);
+      FORM = {};
+      setStage('end');
+    }
+  }
+  function setStage(stage, page = 0) {
+    if (S) { S.stage = stage; if (!S.preview) saveDB(); }
+    VIEW = { stage, page }; render(); window.scrollTo(0, 0);
+  }
+
+  /* ───────────────────────── 진행자 화면 ───────────────────────── */
+  function nextCode() {
+    const used = new Set(Object.keys(DB.sessions));
+    let n = DB.seq || 0, code;
+    do { n++; code = CFG.CODE_PREFIX + String(n).padStart(CFG.CODE_DIGITS, '0'); } while (used.has(code));
+    return code;
+  }
+  function peekOrder() {
+    if (!DB.queue || !DB.queue.length) {
+      const b = Object.keys(CFG.ORDERS);
+      for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; }
+      DB.queue = b; saveDB();
+    }
+    return DB.queue[0];
+  }
+  function orderCounts() {
+    const c = Object.fromEntries(Object.keys(CFG.ORDERS).map((k) => [k, 0]));
+    Object.values(DB.sessions).forEach((s) => { if (s.status !== 'aborted' && c[s.order] !== undefined) c[s.order]++; });
+    return c;
+  }
+  function renderAdmin() {
+    const code = VIEW.code || nextCode();
+    const autoOrder = peekOrder();
+    const order = VIEW.order || autoOrder;
+    const counts = orderCounts();
+    const rows = Object.values(DB.sessions).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return `<div class="admin">
+      <header class="admin-top"><div><div class="kicker">진행자 화면 · 참가자에게 보여주지 마세요</div><h1>구독 해지 실험 · StreamOn</h1></div>
+        <div class="admin-meta">U1 형식: <b>${CFG.U1_FORMAT === 'date' ? '날짜 선택지' : '원문 선택지'}</b> · 수치 세트: <b>${CFG.NUMBER_SET_MODE === 'fixed' ? '고정' : '시행별 변경'}</b> · 기준일: <b>${fmtFull(baseDate())}</b></div></header>
+      <section class="admin-grid">
+        <div class="card">
+          <h2>새 참가자 시작</h2>
+          <label class="field">참가자 코드<input id="adm-code" value="${esc(code)}"></label>
+          <div class="field">조건 순서 (균형 라틴방격)
+            <div class="orders">${Object.entries(CFG.ORDERS).map(([k, seq]) => `<button type="button" class="ord${order === k ? ' on' : ''}" data-admin="order" data-v="${k}"><b>${k}${k === autoOrder ? ' · 자동 배정' : ''}</b><span>${seq.map((c) => 'C' + c).join(' → ')}</span><small>배정 ${counts[k]}명</small></button>`).join('')}</div>
+            <p class="hint">자동 배정은 A~D 네 순서를 무작위로 섞은 블록에서 차례로 꺼내요. 4명마다 각 순서가 한 번씩 배정돼요.</p>
+          </div>
+          <button class="btn primary" data-admin="start">참가자 실험 시작</button>
+        </div>
+        <div class="card">
+          <h2>조건 미리보기 · 파일럿</h2>
+          <p class="hint">기록을 저장하지 않고 한 조건의 과업과 조건 직후 설문을 확인해요.</p>
+          <div class="pv">${[1, 2, 3, 4].map((c) => `<button class="btn ghost" data-admin="preview" data-v="${c}">C${c} · ${FLOW[c].filter((x) => x !== 'complete').map((x) => SCREEN_LABEL[x].replace('해지 ', '')).join(' → ')}</button>`).join('')}</div>
+        </div>
+      </section>
+      <section class="card">
+        <div class="admin-row"><h2>참가자 기록 (${rows.length}명)</h2>
+          <div class="admin-exports"><button class="btn ghost small" data-admin="exp-trials">trials.csv</button><button class="btn ghost small" data-admin="exp-participants">participants.csv</button><button class="btn ghost small" data-admin="exp-events">events.csv</button><button class="btn ghost small" data-admin="exp-json">전체 JSON</button></div></div>
+        <table class="tbl"><thead><tr><th>코드</th><th>순서</th><th>상태</th><th>진행</th><th>시작</th><th>선별</th><th></th></tr></thead><tbody>
+        ${rows.length ? rows.map((s) => `<tr><td>${esc(s.code)}</td><td>${s.order} (${s.orderSeq.map((c) => 'C' + c).join('→')})</td><td>${{ in_progress: '진행 중', completed: '완료', aborted: '중단' }[s.status] || s.status}</td>
+          <td>${s.trials.filter((t) => t.survey).length}/${s.orderSeq.length}${s.final ? ' + 최종' : ''}</td><td>${new Date(s.createdAt).toLocaleString('ko-KR')}</td>
+          <td>${s.screening && s.screening.no_subscription_experience ? '<span class="warn">구독 경험 없음</span>' : ''}</td>
+          <td class="tbl-act">${s.status !== 'completed' ? `<button class="btn ghost small" data-admin="resume" data-v="${esc(s.code)}">이어하기</button>` : ''}<button class="btn ghost small" data-admin="dl" data-v="${esc(s.code)}">내려받기</button><button class="btn ghost small danger" data-admin="del" data-v="${esc(s.code)}">삭제</button></td></tr>`).join('') : '<tr><td colspan="7" class="muted">아직 기록이 없어요.</td></tr>'}
+        </tbody></table>
+        <p class="hint">기록은 이 브라우저(localStorage)에 저장돼요. 실험이 끝날 때마다 내보내기로 백업하고, 브라우저 데이터를 지우지 마세요. 과업 중 비상 종료: Ctrl + Shift + X</p>
+        <button class="btn ghost small danger" data-admin="wipe">전체 기록 삭제</button>
+      </section>
+    </div>`;
+  }
+  function onAdmin(cmd, el) {
+    const v = el.dataset.v;
+    if (cmd === 'order') { VIEW.code = document.getElementById('adm-code').value.trim(); VIEW.order = v; render(); return; }
+    if (cmd === 'start') {
+      const code = document.getElementById('adm-code').value.trim();
+      if (!code) { alert('참가자 코드를 입력해 주세요.'); return; }
+      if (DB.sessions[code]) { alert('이미 있는 참가자 코드예요. 다른 코드를 입력하거나 목록에서 이어하기를 눌러 주세요.'); return; }
+      const auto = peekOrder();
+      const order = VIEW.order || auto;
+      if (DB.queue[0] === order) DB.queue.shift();
+      else { const i = DB.queue.indexOf(order); if (i >= 0) DB.queue.splice(i, 1); }
+      const m = /(\d+)$/.exec(code); if (m && code.startsWith(CFG.CODE_PREFIX)) DB.seq = Math.max(DB.seq || 0, Number(m[1]));
+      S = {
+        study: CFG.STUDY_ID, code, order, orderSeq: CFG.ORDERS[order], orderAssignment: order === auto ? 'auto' : 'manual',
+        createdAt: new Date().toISOString(), status: 'in_progress', stage: 'intro', pre: null, trials: [], final: null,
+        config: { U1_FORMAT: CFG.U1_FORMAT, NUMBER_SET_MODE: CFG.NUMBER_SET_MODE, NUMBER_SETS: CFG.NUMBER_SETS, BASE_DATE: isoDate(baseDate()) },
+        client: { ua: navigator.userAgent, screen: `${screen.width}x${screen.height}`, viewport: `${innerWidth}x${innerHeight}` },
+      };
+      DB.sessions[code] = S; saveDB();
+      FORM = {}; history.pushState({ s: true }, '');
+      setStage('intro');
+      return;
+    }
+    if (cmd === 'preview') {
+      const c = Number(v);
+      S = { preview: true, code: 'PREVIEW', order: '-', orderSeq: [c], trials: [], status: 'preview' };
+      FORM = {}; setStage('task');
+      return;
+    }
+    if (cmd === 'exit-preview') { RT = null; S = null; VIEW = { stage: 'admin' }; render(); return; }
+    if (cmd === 'resume') {
+      S = DB.sessions[v];
+      // 마지막 과업이 끝나지 않았거나 설문을 마치지 않았으면 그 과업을 처음부터 다시 진행
+      const last = curTrial();
+      if (last && !last.survey) { S.trials.pop(); S._pendingRestart = (last.restarts || 0) + 1; S.restartLog = [...(S.restartLog || []), { trial: last.index, at: new Date().toISOString(), partialEvents: last.events.length }]; }
+      S.status = 'in_progress';
+      FORM = {};
+      const stage = !S.consentAt ? 'intro' : !S.pre ? 'pre' : S.trials.length < S.orderSeq.length ? 'task' : 'final';
+      saveDB(); history.pushState({ s: true }, ''); setStage(stage);
+      return;
+    }
+    if (cmd === 'dl') { exportSession(DB.sessions[v]); return; }
+    if (cmd === 'del') { if (confirm(`${v} 기록을 삭제할까요? 되돌릴 수 없어요.`)) { delete DB.sessions[v]; saveDB(); render(); } return; }
+    if (cmd === 'wipe') { if (confirm('모든 참가자 기록을 삭제할까요? 먼저 전체 JSON을 내보냈는지 확인하세요.') && confirm('정말 삭제할까요? 되돌릴 수 없어요.')) { DB = { sessions: {}, queue: [], seq: 0 }; saveDB(); render(); } return; }
+    const all = Object.values(DB.sessions);
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '');
+    if (cmd === 'exp-trials') download(`trials_${stamp}.csv`, toCSV(trialRows(all)));
+    if (cmd === 'exp-participants') download(`participants_${stamp}.csv`, toCSV(participantRows(all)));
+    if (cmd === 'exp-events') download(`events_${stamp}.csv`, toCSV(eventRows(all)));
+    if (cmd === 'exp-json') download(`all_sessions_${stamp}.json`, JSON.stringify(DB, null, 1), 'application/json');
+  }
+  function abortToAdmin() {
+    if (RT) { log('aborted'); RT.trial.aborted = true; persistRT(); RT = null; }
+    if (S && !S.preview) { S.status = 'aborted'; saveDB(); }
+    S = null; VIEW = { stage: 'admin' }; render();
+  }
+
+  /* ───────────────────────── 내보내기 ───────────────────────── */
+  function trialRows(sessions) {
+    const out = [];
+    for (const s of sessions) for (const t of s.trials) {
+      if (!t.metrics) continue;
+      out.push({
+        participant: s.code, order_group: s.order, trial: t.index, condition: 'C' + t.condition, number_set: t.numberSet, today: t.today, billing_date: t.billingDate, last_day: t.lastDay,
+        restarts: t.restarts || 0, started_at: t.startedAt, ...t.metrics, ...(t.survey || {}),
+      });
+    }
+    return out;
+  }
+  function participantRows(sessions) {
+    return sessions.map((s) => {
+      const p = s.pre || {}, f = s.final || {};
+      const r = {
+        participant: s.code, order_group: s.order, order_seq: s.orderSeq.map((c) => 'C' + c).join('-'), order_assignment: s.orderAssignment, status: s.status, created_at: s.createdAt, completed_at: s.completedAt || '',
+        P1_age: p.P1 ?? '', P2_gender: p.P2 ?? '', P3_subs: p.P3 ?? '', P4_cancels: p.P4 ?? '', P5_discomfort: p.P5 ?? '', P6_seen: (p.P6 || []).join('|'),
+        screen_no_experience: s.screening ? Number(s.screening.no_subscription_experience) : '',
+      };
+      for (const [k] of N_SCREENS) { const x = f[k] || {}; r[`N1_${k}`] = x.N1 || ''; r[`N2_${k}`] = x.N2 || ''; r[`N3_${k}`] = x.N3 || ''; }
+      r.N4 = f.N4 || '';
+      return r;
+    });
+  }
+  function eventRows(sessions) {
+    const out = [];
+    for (const s of sessions) for (const t of s.trials) for (const e of t.events) {
+      const { t: ms, ts, type, screen, overlay, ...rest } = e;
+      out.push({ participant: s.code, trial: t.index, condition: 'C' + t.condition, t_ms: ms, ts, type, screen, overlay, detail: JSON.stringify(rest) });
+    }
+    return out;
+  }
+  function toCSV(rows) {
+    if (!rows.length) return '﻿';
+    const cols = [];
+    rows.forEach((r) => Object.keys(r).forEach((k) => { if (!cols.includes(k)) cols.push(k); }));
+    const cell = (v) => { const s = v === undefined || v === null ? '' : String(v); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+    return '﻿' + [cols.join(','), ...rows.map((r) => cols.map((c) => cell(r[c])).join(','))].join('\r\n');
+  }
+  function download(name, content, type = 'text/csv;charset=utf-8') {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([content], { type }));
+    a.download = name; document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  }
+  function exportSession(s) {
+    if (!s) return;
+    download(`${s.code}_session.json`, JSON.stringify(s, null, 1), 'application/json');
+    setTimeout(() => download(`${s.code}_trials.csv`, toCSV(trialRows([s]))), 300);
+  }
+
+  // 디버그/검증용
+  window.__STUDY__ = { get DB() { return DB; }, get S() { return S; }, get RT() { return RT; }, get VIEW() { return VIEW; }, numberSet, trialRows, participantRows, eventRows };
+
+  render();
+})();
