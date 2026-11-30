@@ -28,12 +28,13 @@
   }
 
   /* ───────────── 저장 ①: Google 시트 (주 저장소, 저장 확인 응답을 받음) ───────────── */
-  // 시트 주소와 저장 키는 진행자 화면에서 입력하고 이 브라우저에만 보관한다(공개 레포에 올리지 않기 위해).
+  // 시트 주소와 저장 키는 config.js 값을 기본으로 쓴다. 진행자 화면에서 입력하면 그 브라우저에서만 덮어쓴다.
   const SYNC_LS = 'streamon_cancel_sync_v1';
   function syncSettings() { try { return JSON.parse(localStorage.getItem(SYNC_LS)) || {}; } catch (e) { return {}; } }
   function setSyncSettings(o) { try { localStorage.setItem(SYNC_LS, JSON.stringify({ ...syncSettings(), ...o })); } catch (e) { /* ignore */ } }
   const sheetsEndpoint = () => (syncSettings().endpoint || CFG.SHEETS_ENDPOINT || '').trim();
-  const sheetsKey = () => (syncSettings().key || '').trim();
+  const sheetsKey = () => (syncSettings().key || CFG.SHEETS_KEY || '').trim();
+  const sheetsFromConfig = () => !syncSettings().endpoint && !!CFG.SHEETS_ENDPOINT;
   const sheetsOn = () => !!(sheetsEndpoint() && sheetsKey());
 
   async function postSheets(body, timeoutMs = 30000) {
@@ -141,6 +142,20 @@
   async function backupAllLocal() { for (const s of Object.values(DB.sessions)) if (!s.local || s.local.okRev !== (s.rev || 0)) await backupLocal(s); }
 
   /** 단계마다 호출: 브라우저 저장 → 백업 폴더 → Google 시트 순서. 브라우저 저장은 항상 먼저 끝난다. */
+  /** 그 세션의 최신 기록이 시트에 저장 확인될 때까지 기다린다(최대 timeoutMs). */
+  function waitSheet(s, timeoutMs) {
+    return new Promise((resolve) => {
+      const t0 = Date.now();
+      (function check() {
+        if (!sheetsOn()) return resolve(false);
+        if (s.sync && s.sync.okRev === (s.rev || 0)) return resolve(true);
+        if (Date.now() - t0 > timeoutMs) return resolve(false);
+        setTimeout(check, 500);
+      })();
+    });
+  }
+  const pendingSync = () => sheetsOn() && Object.values(DB.sessions).some((s) => s.sync && s.sync.okRev !== (s.rev || 0));
+
   async function persist(s, reason) {
     if (!s || s.preview) return { local: false };
     s.rev = (s.rev || 0) + 1;
@@ -592,7 +607,8 @@
     if (['pre', 'post', 'final', 'practice', 'task', 'between', 'intro'].includes(VIEW.stage)) history.pushState({ s: true }, '');
   });
   window.addEventListener('beforeunload', (e) => {
-    if (S && !S.preview && S.status === 'in_progress') { e.preventDefault(); e.returnValue = ''; }
+    // 실험 중이거나, 아직 시트로 보내지 못한 기록이 있으면 창을 닫기 전에 경고한다.
+    if ((S && !S.preview && S.status === 'in_progress') || pendingSync()) { e.preventDefault(); e.returnValue = ''; }
   });
   // 진행자 비상 메뉴: Ctrl + Shift + X
   window.addEventListener('keydown', (e) => {
@@ -850,9 +866,10 @@
       fin.N4 = (FORM.N4 || '').trim();
       S.final = fin; S.status = 'completed'; S.completedAt = new Date().toISOString();
       const done = S;
-      // 백업 폴더 저장이 안 됐을 때만 내려받기(기본값 'fallback'). true면 항상, false면 내려받지 않음.
-      persist(done, 'completed').then(({ local }) => {
-        if (CFG.AUTO_DOWNLOAD_ON_FINISH === true || (CFG.AUTO_DOWNLOAD_ON_FINISH === 'fallback' && !local)) exportSession(done);
+      // 시트 저장과 백업 폴더 저장이 둘 다 확인되지 않았을 때만 내려받기(기본값 'fallback'). true면 항상, false면 내려받지 않음.
+      persist(done, 'completed').then(async ({ local }) => {
+        const sheet = await waitSheet(done, 20000);
+        if (CFG.AUTO_DOWNLOAD_ON_FINISH === true || (CFG.AUTO_DOWNLOAD_ON_FINISH === 'fallback' && !local && !sheet)) exportSession(done);
       });
       FORM = {};
       setStage('end');
@@ -884,20 +901,20 @@
     return c;
   }
   function storeCardHTML() {
-    const url = sheetsEndpoint(), key = sheetsKey();
-    const sheetBadge = sheetsOn() ? '<span class="ok">설정됨</span>' : '<span class="warn">미설정</span>';
+    const sheetBadge = !sheetsOn() ? '<span class="warn">미설정</span>' : sheetsFromConfig() ? '<span class="ok">자동 연결 (사이트 설정)</span>' : '<span class="ok">이 브라우저 설정 사용</span>';
     const dirBadge = { granted: `<span class="ok">사용 중 · ${esc(DIR && DIR.name)}</span>`, prompt: `<span class="warn">권한 필요 · ${esc(DIR && DIR.name)}</span>`, denied: '<span class="warn">권한 거부됨</span>', none: '<span class="warn">미설정</span>', unsupported: '<span class="warn">이 브라우저는 지원하지 않음 (Chrome 사용)</span>' }[DIR_PERM] || DIR_PERM;
     return `<section class="card store">
       <h2>데이터 저장</h2>
       <div class="store-grid">
         <div>
           <h3>① Google 시트 · 주 저장소 ${sheetBadge}</h3>
-          <label class="field">웹앱 주소 (Apps Script /exec)<input id="sheet-url" value="${esc(url)}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></label>
-          <label class="field">저장 키<input id="sheet-key" value="${esc(key)}" placeholder="setup() 실행 로그의 STUDY_KEY" autocomplete="off"></label>
+          <p class="hint">사이트 설정(config.js)으로 자동 연결돼요. 다른 시트로 보내야 할 때만 아래에 입력하세요(비우고 저장하면 사이트 설정으로 돌아가요).</p>
+          <label class="field">웹앱 주소 (Apps Script /exec)<input id="sheet-url" value="${esc(syncSettings().endpoint || '')}" placeholder="${esc(CFG.SHEETS_ENDPOINT || 'https://script.google.com/macros/s/…/exec')}" autocomplete="off"></label>
+          <label class="field">저장 키<input id="sheet-key" value="${esc(syncSettings().key || '')}" placeholder="${esc(CFG.SHEETS_KEY ? '사이트 설정 키 사용 중' : 'Code.gs의 DEFAULT_STUDY_KEY')}" autocomplete="off"></label>
           <div class="admin-row"><button class="btn ghost small" data-admin="sheet-save">저장</button><button class="btn ghost small" data-admin="sheet-test">연결 테스트</button><span id="sheet-test" class="hint"></span></div>
         </div>
         <div>
-          <h3>② 이 컴퓨터 백업 폴더 ${dirBadge}</h3>
+          <h3>② 이 컴퓨터 백업 폴더 (선택) ${dirBadge}</h3>
           <p class="hint">단계마다 <code>코드_세션ID_session.json</code>과 <code>_trials.csv</code>를 이 폴더에 덮어써요. 페이지를 새로 열면 Chrome이 권한을 다시 물을 수 있어요.</p>
           <div class="admin-row">${DIR_PERM === 'unsupported' ? '' : `<button class="btn ghost small" data-admin="dir-choose">${DIR ? '폴더 바꾸기' : '폴더 선택'}</button>`}${DIR_PERM === 'prompt' ? '<button class="btn primary small" data-admin="dir-regrant">권한 다시 허용</button>' : ''}</div>
         </div>
@@ -952,8 +969,7 @@
       const code = document.getElementById('adm-code').value.trim();
       if (!code) { alert('참가자 코드를 입력해 주세요.'); return; }
       if (DB.sessions[code]) { alert('이미 있는 참가자 코드예요. 다른 코드를 입력하거나 목록에서 이어하기를 눌러 주세요.'); return; }
-      const missing = [!sheetsOn() && 'Google 시트', DIR_PERM !== 'granted' && '백업 폴더'].filter(Boolean);
-      if (missing.length && !confirm(`${missing.join('와 ')} 저장이 설정되지 않았어요. 이 브라우저에만 저장되고, 끝날 때 파일이 내려받아져요.\n그래도 시작할까요?`)) return;
+      if (!sheetsOn() && !confirm('Google 시트 저장이 설정되지 않았어요. 이 브라우저에만 저장되고, 끝날 때 파일이 내려받아져요.\n그래도 시작할까요?')) return;
       const auto = peekOrder();
       const order = VIEW.order || auto;
       if (DB.queue[0] === order) DB.queue.shift();

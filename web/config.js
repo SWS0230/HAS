@@ -48,9 +48,11 @@ window.STUDY_CONFIG = {
   // 'fallback' = 백업 폴더 저장이 안 됐을 때만 / true = 항상 / false = 내려받지 않음
   AUTO_DOWNLOAD_ON_FINISH: 'fallback',
 
-  // Google 시트 웹앱 주소(Apps Script /exec). 보통은 비워 두고 진행자 화면의 '데이터 저장'에서 입력한다.
-  // 저장 키는 여기 넣지 않는다(공개 레포). 진행자 화면에서 입력하면 그 브라우저에만 보관된다.
+  // Google 시트 자동 저장. 사이트를 연 모든 PC가 따로 설정하지 않아도 이 시트로 보낸다.
+  // SHEETS_ENDPOINT = Apps Script 웹앱 주소(/exec). SHEETS_KEY = apps-script/Code.gs의 DEFAULT_STUDY_KEY와 같은 값.
+  // 이 값들은 공개 사이트에 그대로 보인다. 시트는 데이터를 돌려주지 않고, 남의 기록을 덮어쓸 수 없게 되어 있다(Code.gs 참고).
   SHEETS_ENDPOINT: '',
+  SHEETS_KEY: '13a7bf2477bbcf53',
 
   // 참가자 코드 자동 생성 형식: P01, P02 ...
   CODE_PREFIX: 'P',

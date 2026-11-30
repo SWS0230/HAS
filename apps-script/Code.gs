@@ -7,25 +7,27 @@
  *   - 실제로 저장된 행 수를 돌려준다. 웹사이트는 이 수가 보낸 수와 같을 때만 '저장 확인'으로 표시한다.
  *
  * 설치 방법은 apps-script/SETUP.md 참고. 같은 참가자를 여러 번 보내도 행이 중복되지 않는다(sid 기준으로 교체).
+ *
+ * 저장 키는 웹사이트 설정(web/config.js의 SHEETS_KEY)에도 들어 있어 공개되어 있다.
+ * 그래서 키는 '아무 요청이나 받지 않기' 위한 최소 장치이고, 실제 보호는 아래 검사가 맡는다.
+ *   - 데이터를 돌려주지 않는다(저장 결과의 행 수만 응답).
+ *   - 기존 행은 같은 sid(무작위 세션 ID, 외부에 노출되지 않음)로만 교체된다. 남의 기록을 덮어쓸 수 없다.
+ *   - 형식·크기 검사를 통과하지 못한 요청은 거절한다.
  */
 
 var SHEET_NAMES = ['sessions', 'participants', 'trials', 'events', 'ping'];
 var RAW_FOLDER_NAME = 'HAS_raw_backup';
+var STUDY_ID = 'HAS5-cancel-2026';
+var DEFAULT_STUDY_KEY = '13a7bf2477bbcf53'; // web/config.js의 SHEETS_KEY와 같아야 한다. 바꾸면 두 곳 모두 바꾼다.
 
 /** 처음 한 번 실행: 시트 탭과 Drive 폴더를 만들고 저장 키를 발급해 로그에 출력한다. */
 function setup() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   SHEET_NAMES.forEach(function (n) { if (!ss.getSheetByName(n)) ss.insertSheet(n); });
-  var props = PropertiesService.getScriptProperties();
-  var key = props.getProperty('STUDY_KEY');
-  if (!key) {
-    key = Utilities.getUuid().replace(/-/g, '').slice(0, 16);
-    props.setProperty('STUDY_KEY', key);
-  }
   var folder = rawFolder_();
-  Logger.log('저장 키(STUDY_KEY): ' + key);
+  Logger.log('설정 완료. 저장 키: ' + studyKey_());
   Logger.log('원본 JSON 폴더: ' + folder.getName() + ' (' + folder.getUrl() + ')');
-  return key;
+  return studyKey_();
 }
 
 /** 브라우저 주소창으로 열었을 때 동작 확인용. 데이터는 돌려주지 않는다. */
@@ -36,8 +38,9 @@ function doGet() {
 function doPost(e) {
   var body;
   try { body = JSON.parse(e.postData.contents); } catch (err) { return json_({ ok: false, error: 'bad_json' }); }
-  var key = PropertiesService.getScriptProperties().getProperty('STUDY_KEY');
-  if (!key || body.key !== key) return json_({ ok: false, error: 'bad_key' });
+  if (body.key !== studyKey_() || body.study !== STUDY_ID) return json_({ ok: false, error: 'bad_key' });
+  var invalid = body.action === 'save' ? validate_(body, e.postData.contents.length) : '';
+  if (invalid) return json_({ ok: false, error: 'invalid:' + invalid });
 
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) return json_({ ok: false, error: 'busy' });
@@ -50,6 +53,25 @@ function doPost(e) {
   } finally {
     lock.releaseLock();
   }
+}
+
+/** 스크립트 속성 STUDY_KEY가 있으면 그것을, 없으면 코드의 기본 키를 쓴다. */
+function studyKey_() {
+  return PropertiesService.getScriptProperties().getProperty('STUDY_KEY') || DEFAULT_STUDY_KEY;
+}
+
+/** 실험 웹사이트가 보내는 형식이 아니면 거절한다(장난성 요청 차단). */
+function validate_(b, size) {
+  if (size > 3000000) return 'too_large';
+  if (!/^[A-Za-z0-9_-]{1,20}$/.test(String(b.code || ''))) return 'code';
+  if (!/^[A-Za-z0-9-]{16,40}$/.test(String(b.sid || ''))) return 'sid';
+  if (!b.participant || typeof b.participant !== 'object') return 'participant';
+  if (!Array.isArray(b.trials) || b.trials.length > 8) return 'trials';
+  if (!Array.isArray(b.events) || b.events.length > 10000) return 'events';
+  var bad = b.trials.concat(b.events, [b.participant]).some(function (r) {
+    return !r || typeof r !== 'object' || Object.keys(r).length > 200 || String(r.participant) !== String(b.code);
+  });
+  return bad ? 'rows' : '';
 }
 
 function ping_() {
