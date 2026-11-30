@@ -8,6 +8,8 @@
   const CFG = window.STUDY_CONFIG;
   const SVC = CFG.SERVICE;
   const LS_KEY = 'streamon_cancel_study_v1';
+  const APP_VERSION = '2026-11-30.4';
+  const SERVER_MIN_VERSION = '2026-11-30.4'; // apps-script/Code.gs의 SCRIPT_VERSION이 이보다 낮으면 경고
   const app = document.getElementById('app');
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const won = (n) => n.toLocaleString('ko-KR') + '원';
@@ -22,7 +24,30 @@
     return { sessions: {}, queue: [], seq: 0 };
   }
   let DB = loadDB();
+  // 같은 브라우저에서 탭을 여러 개 열어도 서로 덮어쓰지 않도록, 저장 직전에 다른 탭이 저장한 내용을 합친다.
+  // 세션마다 rev(저장 횟수)가 더 큰 쪽을 남긴다. 지운 세션은 deleted 목록으로 기억한다.
+  function mergeFromStorage() {
+    let disk = null;
+    try { disk = JSON.parse(localStorage.getItem(LS_KEY)); } catch (e) { /* ignore */ }
+    if (!disk || !disk.sessions) return;
+    const gone = new Set([...(DB.deleted || []), ...(disk.deleted || [])]);
+    DB.deleted = [...gone];
+    for (const [code, ds] of Object.entries(disk.sessions)) {
+      if (gone.has(ds.sid)) continue;
+      const ms = DB.sessions[code];
+      if (!ms) DB.sessions[code] = ds;
+      else if (ms.sid === ds.sid && (ds.rev || 0) > (ms.rev || 0) && ms !== S) DB.sessions[code] = ds;
+    }
+    for (const [code, ms] of Object.entries(DB.sessions)) if (gone.has(ms.sid)) delete DB.sessions[code];
+    DB.seq = Math.max(DB.seq || 0, disk.seq || 0);
+  }
+  window.addEventListener('storage', (e) => {
+    if (e.key !== LS_KEY) return;
+    mergeFromStorage();
+    if (VIEW && VIEW.stage === 'admin') render();
+  });
   function saveDB() {
+    mergeFromStorage();
     try { localStorage.setItem(LS_KEY, JSON.stringify(DB)); }
     catch (e) { console.error(e); alert('브라우저 저장 공간에 기록하지 못했어요. 진행자 화면에서 데이터를 바로 내보내 주세요.'); }
   }
@@ -65,6 +90,7 @@
     const meta = {
       code: s.code, order: s.order, order_seq: (s.orderSeq || []).map((c) => 'C' + c).join('-'), status: s.status, stage: s.stage,
       created_at: s.createdAt, completed_at: s.completedAt || '', rev: s.rev || 0, reason: (s.sync && s.sync.reason) || '',
+      assignment: s.orderAssignment || '', assign_n: s.assignN || '', app_version: s.appVersion || '',
       trials_done: s.trials.filter((t) => t.survey).length, restarts: (s.restartLog || []).length, client_viewport: s.client ? s.client.viewport : '', sent_at: new Date().toISOString(),
     };
     const { sync, local, ...raw } = s;
@@ -83,11 +109,12 @@
         s.sync.lastTry = new Date().toISOString();
         try {
           const j = await postSheets(payload);
-          // 시트가 실제로 저장했다고 답한 행 수가 보낸 행 수와 같을 때만 확인 처리
-          if (j.trials !== payload.trials.length || j.events !== payload.events.length || j.participants !== 1 || !j.raw) {
+          // 시트가 실제로 저장했다고 답한 행 수가 보낸 행 수와 같을 때만 확인 처리.
+          // stale = 시트에 이 세션의 더 최신 기록이 이미 있음(다른 탭에서 보낸 경우). 덮어쓰지 않고 확인으로 처리한다.
+          if (!j.stale && (j.trials !== payload.trials.length || j.events !== payload.events.length || j.participants !== 1 || !j.raw)) {
             throw new Error(`저장 행 수 불일치 (시행 ${j.trials}/${payload.trials.length}, 이벤트 ${j.events}/${payload.events.length})`);
           }
-          s.sync = { ...s.sync, okRev: rev, okAt: j.at || new Date().toISOString(), err: '', tries: 0, dupCode: !!j.dupCode };
+          s.sync = { ...s.sync, okRev: rev, okAt: j.at || new Date().toISOString(), err: '', tries: 0, dupCode: !!j.dupCode, stale: !!j.stale };
         } catch (e) {
           s.sync = { ...s.sync, err: e.message, tries: (s.sync.tries || 0) + 1 };
         }
@@ -201,10 +228,15 @@
   const fmtFull = (d) => `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일`;
   const fmtMD = (d) => `${d.getMonth() + 1}월 ${d.getDate()}일`;
   const isoDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  function sessionDate() {
+    const b = S && S.config && S.config.BASE_DATE;
+    if (b) { const [y, m, d] = b.split('-').map(Number); return new Date(y, m - 1, d); }
+    return baseDate();
+  }
   function numberSet(trialIdx) {
     const i = CFG.NUMBER_SET_MODE === 'fixed' ? 0 : trialIdx % CFG.NUMBER_SETS.length;
     const s = CFG.NUMBER_SETS[i];
-    const today = baseDate();
+    const today = sessionDate();
     const billing = addDays(today, s.billingOffsetDays);
     const [jy, jm] = (s.joinedYM || '2025-03').split('-').map(Number);
     const joined = new Date(jy, jm - 1, Math.min(billing.getDate(), new Date(jy, jm, 0).getDate()));
@@ -926,23 +958,27 @@
     </section>`;
   }
   function renderAdmin() {
+    const central = sheetsOn();
     const code = VIEW.code || nextCode();
-    const autoOrder = peekOrder();
-    const order = VIEW.order || autoOrder;
+    const autoOrder = central ? null : peekOrder();
+    const order = VIEW.order || 'auto';
     const counts = orderCounts();
     const rows = Object.values(DB.sessions).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     return `<div class="admin">
       <header class="admin-top"><div><div class="kicker">진행자 화면 · 참가자에게 보여주지 마세요</div><h1>구독 해지 실험 · StreamOn</h1></div>
-        <div class="admin-meta">U1 형식: <b>${CFG.U1_FORMAT === 'date' ? '날짜 선택지' : '원문 선택지'}</b> · 수치 세트: <b>${CFG.NUMBER_SET_MODE === 'fixed' ? '고정' : '시행별 변경'}</b> · 기준일: <b>${fmtFull(baseDate())}</b></div></header>
+        <div class="admin-meta">U1 형식: <b>${CFG.U1_FORMAT === 'date' ? '날짜 선택지' : '원문 선택지'}</b> · 수치 세트: <b>${CFG.NUMBER_SET_MODE === 'fixed' ? '고정' : '시행별 변경'}</b> · 기준일: <b>${fmtFull(baseDate())}</b> · 앱 ${APP_VERSION}</div></header>
       <section class="admin-grid">
         <div class="card">
           <h2>새 참가자 시작</h2>
-          <label class="field">참가자 코드<input id="adm-code" value="${esc(code)}"></label>
+          ${central
+            ? `<label class="field">참가자 코드<input id="adm-code" value="" placeholder="시작하면 시트에서 발급돼요 (P01, P02 …)" disabled></label>`
+            : `<label class="field">참가자 코드 <span class="warn">로컬 발급 · 시트 미연결</span><input id="adm-code" value="${esc(code)}"></label>`}
           <div class="field">조건 순서 (균형 라틴방격)
-            <div class="orders">${Object.entries(CFG.ORDERS).map(([k, seq]) => `<button type="button" class="ord${order === k ? ' on' : ''}" data-admin="order" data-v="${k}"><b>${k}${k === autoOrder ? ' · 자동 배정' : ''}</b><span>${seq.map((c) => 'C' + c).join(' → ')}</span><small>배정 ${counts[k]}명</small></button>`).join('')}</div>
-            <p class="hint">자동 배정은 A~D 네 순서를 무작위로 섞은 블록에서 차례로 꺼내요. 4명마다 각 순서가 한 번씩 배정돼요.</p>
+            <div class="orders"><button type="button" class="ord${order === 'auto' ? ' on' : ''}" data-admin="order" data-v="auto"><b>자동 배정</b><span>${central ? '시트에서 배정' : `이 PC: ${autoOrder}`}</span><small>권장</small></button>${Object.entries(CFG.ORDERS).map(([k, seq]) => `<button type="button" class="ord${order === k ? ' on' : ''}" data-admin="order" data-v="${k}"><b>${k}</b><span>${seq.map((c) => 'C' + c).join(' → ')}</span><small>이 PC ${counts[k]}명</small></button>`).join('')}</div>
+            <p class="hint">${central ? '자동 배정은 시트가 모든 PC를 통틀어 A~D를 4명 단위로 섞어 배정해요. 여러 팀원이 동시에 진행해도 코드가 겹치지 않고 순서 균형이 유지돼요.' : '시트에 연결되지 않아 이 PC 안에서만 코드와 순서를 정해요. 여러 PC에서 동시에 진행하면 코드가 겹칠 수 있어요.'}</p>
           </div>
-          <button class="btn primary" data-admin="start">참가자 실험 시작</button>
+          <button class="btn primary" data-admin="start" id="adm-start">참가자 실험 시작</button>
+          <span id="adm-start-msg" class="hint"></span>
         </div>
         <div class="card">
           <h2>조건 미리보기 · 파일럿</h2>
@@ -966,30 +1002,60 @@
       </section>
     </div>`;
   }
-  function onAdmin(cmd, el) {
-    const v = el.dataset.v;
-    if (cmd === 'order') { VIEW.code = document.getElementById('adm-code').value.trim(); VIEW.order = v; render(); return; }
-    if (cmd === 'start') {
-      const code = document.getElementById('adm-code').value.trim();
-      if (!code) { alert('참가자 코드를 입력해 주세요.'); return; }
+  const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  function offlineCode() {
+    let c;
+    do { c = 'X' + Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join(''); } while (DB.sessions[c]);
+    return c;
+  }
+  let starting = false;
+  async function startSession() {
+    if (starting) return;
+    if (pendingSync() && !confirm('아직 시트로 보내지 못한 기록이 있어요(아래 목록의 \'저장\' 열). 그래도 새 참가자를 시작할까요?\n기록은 브라우저에 있고 자동으로 다시 보내져요.')) return;
+    const sid = uid();
+    const want = VIEW.order && VIEW.order !== 'auto' ? VIEW.order : '';
+    let code, order, assignment, assignN = null;
+    if (sheetsOn()) {
+      starting = true;
+      const btn = document.getElementById('adm-start'), msg = document.getElementById('adm-start-msg');
+      if (btn) btn.disabled = true; if (msg) msg.textContent = '시트에서 참가자 코드를 받는 중…';
+      try {
+        const j = await postSheets({ action: 'register', key: sheetsKey(), study: CFG.STUDY_ID, sid, order: want, client: `${innerWidth}x${innerHeight}` }, 15000);
+        if (!j.code || !CFG.ORDERS[j.order]) throw new Error(j.error || '발급 응답 오류');
+        code = j.code; order = j.order; assignment = j.assignment === 'manual' ? 'manual' : 'auto'; assignN = j.n;
+      } catch (e) {
+        const msgText = /unknown_action/.test(e.message) ? '시트 스크립트가 예전 버전이라 코드를 발급하지 못했어요.' : `시트에 연결하지 못했어요 (${e.message}).`;
+        if (!confirm(`${msgText}\n임시 코드로 시작할까요? 임시 코드는 X로 시작하고 다른 PC와 겹치지 않아요. 기록은 나중에 시트로 다시 보내져요.`)) { starting = false; if (btn) btn.disabled = false; if (msg) msg.textContent = ''; return; }
+        code = offlineCode();
+      } finally { starting = false; }
+    } else {
+      if (!confirm('Google 시트 저장이 설정되지 않았어요. 이 브라우저에만 저장되고, 끝날 때 파일이 내려받아져요.\n그래도 시작할까요?')) return;
+      code = (document.getElementById('adm-code') || {}).value?.trim() || nextCode();
       if (DB.sessions[code]) { alert('이미 있는 참가자 코드예요. 다른 코드를 입력하거나 목록에서 이어하기를 눌러 주세요.'); return; }
-      if (!sheetsOn() && !confirm('Google 시트 저장이 설정되지 않았어요. 이 브라우저에만 저장되고, 끝날 때 파일이 내려받아져요.\n그래도 시작할까요?')) return;
+      const m = /(\d+)$/.exec(code); if (m && code.startsWith(CFG.CODE_PREFIX)) DB.seq = Math.max(DB.seq || 0, Number(m[1]));
+    }
+    if (!order) {
+      // 시트에서 받지 못했을 때: 이 PC 안의 블록에서 배정
       const auto = peekOrder();
-      const order = VIEW.order || auto;
+      order = want || auto;
       if (DB.queue[0] === order) DB.queue.shift();
       else { const i = DB.queue.indexOf(order); if (i >= 0) DB.queue.splice(i, 1); }
-      const m = /(\d+)$/.exec(code); if (m && code.startsWith(CFG.CODE_PREFIX)) DB.seq = Math.max(DB.seq || 0, Number(m[1]));
-      S = {
-        study: CFG.STUDY_ID, sid: uid(), code, order, orderSeq: CFG.ORDERS[order], orderAssignment: order === auto ? 'auto' : 'manual',
-        createdAt: new Date().toISOString(), status: 'in_progress', stage: 'intro', pre: null, trials: [], final: null,
-        config: { U1_FORMAT: CFG.U1_FORMAT, NUMBER_SET_MODE: CFG.NUMBER_SET_MODE, NUMBER_SETS: CFG.NUMBER_SETS, BASE_DATE: isoDate(baseDate()) },
-        client: { ua: navigator.userAgent, screen: `${screen.width}x${screen.height}`, viewport: `${innerWidth}x${innerHeight}` },
-      };
-      DB.sessions[code] = S; saveDB();
-      FORM = {}; history.pushState({ s: true }, '');
-      setStage('intro');
-      return;
+      assignment = (want ? 'manual' : 'auto') + (sheetsOn() ? '-offline' : '-local');
     }
+    S = {
+      study: CFG.STUDY_ID, sid, code, order, orderSeq: CFG.ORDERS[order], orderAssignment: assignment, assignN, appVersion: APP_VERSION,
+      createdAt: new Date().toISOString(), status: 'in_progress', stage: 'intro', pre: null, trials: [], final: null,
+      config: { U1_FORMAT: CFG.U1_FORMAT, NUMBER_SET_MODE: CFG.NUMBER_SET_MODE, NUMBER_SETS: CFG.NUMBER_SETS, BASE_DATE: isoDate(baseDate()) },
+      client: { ua: navigator.userAgent, screen: `${screen.width}x${screen.height}`, viewport: `${innerWidth}x${innerHeight}` },
+    };
+    DB.sessions[code] = S; VIEW.order = null; VIEW.code = null; saveDB();
+    FORM = {}; history.pushState({ s: true }, '');
+    setStage('intro');
+  }
+  function onAdmin(cmd, el) {
+    const v = el.dataset.v;
+    if (cmd === 'order') { const c = document.getElementById('adm-code'); if (c && !c.disabled) VIEW.code = c.value.trim(); VIEW.order = v; render(); return; }
+    if (cmd === 'start') { startSession(); return; }
     if (cmd === 'preview') {
       const c = Number(v);
       S = { preview: true, code: 'PREVIEW', order: '-', orderSeq: [c], trials: [], status: 'preview' };
@@ -999,8 +1065,18 @@
     if (cmd === 'exit-preview') { RT = null; S = null; VIEW = { stage: 'admin' }; render(); return; }
     if (cmd === 'resume') {
       S = DB.sessions[v];
-      // 마지막 과업이 끝나지 않았거나 설문을 마치지 않았으면 그 과업을 처음부터 다시 진행
       const last = curTrial();
+      // 과업은 끝났고 조건 직후 설문만 남았으면, 과업을 다시 하지 않고 그 설문 처음부터 이어 간다(학습 효과 방지).
+      if (last && last.metrics && !last.survey) {
+        S.status = 'in_progress'; FORM = {};
+        const set = numberSet(last.index - 1);
+        set.u1Order = (last.u1Order || 'today|last_day|plus_month').split('|');
+        S.resumeLog = [...(S.resumeLog || []), { trial: last.index, at: new Date().toISOString(), stage: 'post' }];
+        S.stage = 'post'; saveDB(); history.pushState({ s: true }, '');
+        VIEW = { stage: 'post', page: 0, ctx: { cond: last.condition, set, reason: null } }; render(); window.scrollTo(0, 0);
+        return;
+      }
+      // 과업 도중에 끊겼으면 그 과업을 처음부터 다시 진행
       if (last && !last.survey) { S.trials.pop(); S._pendingRestart = (last.restarts || 0) + 1; S.restartLog = [...(S.restartLog || []), { trial: last.index, at: new Date().toISOString(), partialEvents: last.events.length }]; }
       S.status = 'in_progress';
       FORM = {};
@@ -1020,14 +1096,20 @@
       out.textContent = '확인 중…';
       const t0 = performance.now();
       postSheets({ action: 'ping', key: sheetsKey(), study: CFG.STUDY_ID })
-        .then((j) => { out.innerHTML = `<span class="ok">연결됨 · 시트 「${esc(j.sheet)}」 · ${((performance.now() - t0) / 1000).toFixed(1)}초</span>`; flushSync(); })
+        .then((j) => {
+          const old = !j.version || j.version < SERVER_MIN_VERSION;
+          out.innerHTML = old
+            ? `<span class="warn">연결됐지만 시트 스크립트가 예전 버전이에요 (${esc(j.version || '버전 없음')}). Code.gs를 다시 붙여 넣고 '배포 관리 → 새 버전'으로 배포해 주세요.</span>`
+            : `<span class="ok">연결됨 · 시트 「${esc(j.sheet)}」 · 스크립트 ${esc(j.version)} · ${((performance.now() - t0) / 1000).toFixed(1)}초</span>`;
+          flushSync();
+        })
         .catch((e) => { out.innerHTML = `<span class="warn">연결 실패 · ${esc(e.message)}</span>`; });
       return;
     }
     if (cmd === 'dir-choose') { chooseDir().then(render).catch((e) => { if (e.name !== 'AbortError') alert('폴더를 설정하지 못했어요: ' + e.message); }); return; }
     if (cmd === 'dir-regrant') { regrantDir().then(render).catch((e) => alert('권한을 받지 못했어요: ' + e.message)); return; }
-    if (cmd === 'del') { if (confirm(`${v} 기록을 삭제할까요? 되돌릴 수 없어요.`)) { delete DB.sessions[v]; saveDB(); render(); } return; }
-    if (cmd === 'wipe') { if (confirm('모든 참가자 기록을 삭제할까요? 먼저 전체 JSON을 내보냈는지 확인하세요.') && confirm('정말 삭제할까요? 되돌릴 수 없어요.')) { DB = { sessions: {}, queue: [], seq: 0 }; saveDB(); render(); } return; }
+    if (cmd === 'del') { if (confirm(`${v} 기록을 이 브라우저에서 삭제할까요? (시트에 저장된 기록은 지워지지 않아요)`)) { const s = DB.sessions[v]; DB.deleted = [...(DB.deleted || []), s.sid]; delete DB.sessions[v]; saveDB(); render(); } return; }
+    if (cmd === 'wipe') { if (confirm('이 브라우저의 모든 참가자 기록을 삭제할까요? 시트에 저장된 기록은 지워지지 않아요. 먼저 전체 JSON을 내보냈는지 확인하세요.') && confirm('정말 삭제할까요? 되돌릴 수 없어요.')) { DB = { sessions: {}, queue: [], seq: 0, deleted: [...(DB.deleted || []), ...Object.values(DB.sessions).map((s) => s.sid)] }; try { localStorage.setItem(LS_KEY, JSON.stringify(DB)); } catch (e) { /* ignore */ } render(); } return; }
     const all = Object.values(DB.sessions);
     const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '');
     if (cmd === 'exp-trials') download(`trials_${stamp}.csv`, toCSV(trialRows(all)));

@@ -14,7 +14,8 @@
   python3 analysis/merge_sessions.py                    # data/raw/*.json → data/merged/
   python3 analysis/merge_sessions.py 파일1.json 폴더 ... -o 출력폴더
 
-같은 참가자 코드가 여러 파일에 있으면 완료된 기록, 그다음 더 늦게 끝난 기록을 쓰고 경고를 출력한다.
+같은 세션(sid)이 여러 파일에 있으면(브라우저 백업, Drive 원본 등) 하나만 쓴다: 완료된 기록, 그다음 더 많이 저장된(rev) 기록.
+서로 다른 세션이 같은 참가자 코드를 쓰면 둘 다 남기고 경고한다(코드는 시트가 발급하므로 보통 생기지 않음).
 표준 라이브러리만 쓴다.
 """
 import argparse
@@ -41,7 +42,7 @@ def load_sessions(path):
 def pick(a, b):
     """같은 코드의 두 기록 중 분석에 쓸 것을 고른다."""
     def key(s):
-        return (s.get("status") == "completed", s.get("completedAt") or "", len(s.get("trials", [])))
+        return (s.get("status") == "completed", s.get("rev") or 0, s.get("completedAt") or "", len(s.get("trials", [])))
     return a if key(a) >= key(b) else b
 
 
@@ -127,18 +128,20 @@ def main():
     if not files:
         sys.exit("JSON 파일을 찾지 못했어요. data/raw/에 넣거나 경로를 지정해 주세요.")
 
-    by_code = {}
+    by_sid = {}
     for f in files:
         for s in load_sessions(f):
             if s.get("preview"):
                 continue
-            code = s.get("code")
-            if code in by_code:
-                print(f"경고: {code} 기록이 여러 개예요. 완료된 것, 그다음 늦게 끝난 것을 씁니다 ({f.name}).")
-                by_code[code] = pick(by_code[code], s)
-            else:
-                by_code[code] = s
-    sessions = [by_code[c] for c in sorted(by_code)]
+            k = s.get("sid") or ("code:" + str(s.get("code")))
+            by_sid[k] = pick(by_sid[k], s) if k in by_sid else s
+    sessions = sorted(by_sid.values(), key=lambda s: (str(s.get("code")), s.get("createdAt") or ""))
+    codes = {}
+    for s in sessions:
+        codes.setdefault(s.get("code"), []).append(s)
+    for code, group in codes.items():
+        if len(group) > 1:
+            print(f"경고: 서로 다른 세션 {len(group)}개가 같은 코드 {code}를 써요. 둘 다 남겼어요. sid: " + ", ".join(str(g.get('sid'))[:8] for g in group))
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
