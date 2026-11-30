@@ -53,6 +53,8 @@ window.STUDY_CONFIG = {
   // 이 값들은 공개 사이트에 그대로 보인다. 시트는 데이터를 돌려주지 않고, 남의 기록을 덮어쓸 수 없게 되어 있다(Code.gs 참고).
   SHEETS_ENDPOINT: 'https://script.google.com/macros/s/AKfycbwxTtinoXl3kwSRHoRccfB62JJ2p0ZT7UmM-dISfp5p0cFu0mQHKqJd1Tf1uCIOXr0/exec',
   SHEETS_KEY: '13a7bf2477bbcf53',
+  // false = 로컬 시험(file://, localhost)에서는 위 시트로 보내지 않음. 실제 시트에 시험 데이터가 섞이지 않게 한다.
+  SHEETS_ON_LOCAL: false,
 
   // 참가자 코드 자동 생성 형식: P01, P02 ...
   CODE_PREFIX: 'P',

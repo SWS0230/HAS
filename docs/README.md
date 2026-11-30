@@ -7,6 +7,7 @@
 
 - **본실험:** Chrome에서 **https://sws0230.github.io/HAS/** 를 연다(GitHub Pages). 시트 연결은 사이트 설정(`config.js`)에 들어 있어 팀원은 따로 설정하지 않는다. 시트 설치는 `apps-script/SETUP.md`(시트 주인이 한 번).
 - **로컬 시험:** `cd docs && python3 -m http.server 8000` 실행 후 http://localhost:8000
+  - 로컬(file://, localhost)에서는 실제 시트로 보내지 않는다(`SHEETS_ON_LOCAL: false`). 시험 데이터가 섞이지 않게 하기 위해서다.
 
 브라우저 저장소(localStorage)는 주소마다 따로 잡힌다. **실험 내내 같은 주소로 열어야 한다.**
 Chrome을 전체 화면(F11)으로 쓰고, 해상도는 1440×900 이상을 권장한다.

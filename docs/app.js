@@ -32,9 +32,13 @@
   const SYNC_LS = 'streamon_cancel_sync_v1';
   function syncSettings() { try { return JSON.parse(localStorage.getItem(SYNC_LS)) || {}; } catch (e) { return {}; } }
   function setSyncSettings(o) { try { localStorage.setItem(SYNC_LS, JSON.stringify({ ...syncSettings(), ...o })); } catch (e) { /* ignore */ } }
-  const sheetsEndpoint = () => (syncSettings().endpoint || CFG.SHEETS_ENDPOINT || '').trim();
+  // 로컬 시험(file://, localhost)에서는 사이트 설정의 시트로 보내지 않는다. 실제 시트에 시험 데이터가 섞이는 것을 막기 위해서다.
+  // 진행자 화면에서 주소를 직접 입력한 경우는 예외(모의 서버 시험용).
+  const isLocal = location.protocol === 'file:' || ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  const configEndpoint = () => (isLocal && !CFG.SHEETS_ON_LOCAL ? '' : CFG.SHEETS_ENDPOINT || '');
+  const sheetsEndpoint = () => (syncSettings().endpoint || configEndpoint()).trim();
   const sheetsKey = () => (syncSettings().key || CFG.SHEETS_KEY || '').trim();
-  const sheetsFromConfig = () => !syncSettings().endpoint && !!CFG.SHEETS_ENDPOINT;
+  const sheetsFromConfig = () => !syncSettings().endpoint && !!configEndpoint();
   const sheetsOn = () => !!(sheetsEndpoint() && sheetsKey());
 
   async function postSheets(body, timeoutMs = 30000) {
@@ -901,7 +905,7 @@
     return c;
   }
   function storeCardHTML() {
-    const sheetBadge = !sheetsOn() ? '<span class="warn">미설정</span>' : sheetsFromConfig() ? '<span class="ok">자동 연결 (사이트 설정)</span>' : '<span class="ok">이 브라우저 설정 사용</span>';
+    const sheetBadge = !sheetsOn() ? (isLocal && CFG.SHEETS_ENDPOINT ? '<span class="warn">로컬 시험 · 시트로 보내지 않음</span>' : '<span class="warn">미설정</span>') : sheetsFromConfig() ? '<span class="ok">자동 연결 (사이트 설정)</span>' : '<span class="ok">이 브라우저 설정 사용</span>';
     const dirBadge = { granted: `<span class="ok">사용 중 · ${esc(DIR && DIR.name)}</span>`, prompt: `<span class="warn">권한 필요 · ${esc(DIR && DIR.name)}</span>`, denied: '<span class="warn">권한 거부됨</span>', none: '<span class="warn">미설정</span>', unsupported: '<span class="warn">이 브라우저는 지원하지 않음 (Chrome 사용)</span>' }[DIR_PERM] || DIR_PERM;
     return `<section class="card store">
       <h2>데이터 저장</h2>
