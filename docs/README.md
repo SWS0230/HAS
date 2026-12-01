@@ -25,7 +25,7 @@ GitHub Pages가 `main` 브랜치의 `docs/` 폴더를 그대로 서비스한다.
 |---|---|---|
 | 진행자 화면 | '참가자 실험 시작' → Google 시트가 코드(P01…)와 라틴방격 순서(모든 PC 통틀어 4명 단위 블록 무작위)를 발급. 순서는 수동 선택도 가능. 시트에 연결할 수 없으면 임시 코드(X…) | 코드, 순서, 배정 방식 |
 | 안내·동의 | 실험 설명 | 동의 시각 |
-| 사전 설문 | P1~P5 (전부 필수, P5는 '해지해 본 적 없음' 보기 포함) | P3=0 & P4=0이면 `screen_no_experience=1` 표시 |
+| 사전 설문 | P1~P5 (전부 필수, P5는 '해지해 본 적 없음' 보기 포함). P3(현재 이용 수)가 0이면 P3-1(과거 이용 경험)을 추가로 물음 | P3=0 & P3-1='없다'이면 `screen_no_experience=1` 표시 |
 | 조작 연습 | 설문 응답 방법 연습 (저장 안 함, `config.js`에서 끌 수 있음) | — |
 | 과업 ×4 | 과업 안내 → 홈에서 시작 → 해지 완료 → '홈으로' | 완료 여부, 시간, 화면별 체류, 클릭, 되돌아가기, 탐색 행동 |
 | 조건 직후 설문 ×4 | A1(수용도)·S1(만족도)·S2(난이도, SEQ) → U1·U2 → D1(메뉴 찾기 + 실제 본 화면 캡처)·D2. 앞 페이지로 돌아갈 수 없음, 정답 미공개 | 응답, 정답 여부 |
@@ -57,12 +57,15 @@ GitHub Pages가 `main` 브랜치의 `docs/` 폴더를 그대로 서비스한다.
 - `total_time_ms`: 홈이 처음 보인 순간 → 해지 완료 화면이 보인 순간 (과업 안내, 설문 시간 제외)
 - `nav_time_ms`: 홈 → 처음 '구독 해지하기'를 누른 순간 (모든 조건 공통 구간)
 - `flow_time_ms`: 처음 '구독 해지하기'를 누른 순간 → 해지 완료 (**조건 차이가 나는 구간**)
-- `dwell_<화면>_ms`, `visits_<화면>`: 화면별 체류 시간 합계와 방문 횟수. 팝업(`popup_pause`, `popup_plan`, `confirm`)은 따로 집계
+- **행동 기록은 해지 완료 화면에 도달한 순간 끝난다**(과업 성공 기준과 같은 시점). 완료 화면에서의 클릭·뒤로 가기는 지표에 넣지 않고 `click_after_complete`, `back_browser_after_complete` 이벤트로만 남긴다. 완료 화면에서는 '홈으로'만 동작한다
+- `dwell_<화면>_ms`, `visits_<화면>`: 화면별 체류 시간 합계와 방문 횟수. 팝업(`popup_pause`, `popup_plan`, `confirm`)은 따로 집계. `dwell_complete_ms`는 항상 0(완료 시점에서 집계 종료)
 - `clicks_total` = `clicks_interactive` + `clicks_inert`(빈 곳·비활성 버튼 클릭). `dead_menu`: 준비 중 메뉴 클릭
 - `back_inapp`(화면 안 '돌아가기'), `back_browser`(브라우저 뒤로 가기), `back_total`
 - `alt_open_pause`, `alt_open_plan`, `confirm_cancel`, `explore_total`: 피드백대로 **오선택이 아닌 탐색 행동**으로 따로 기록
 - `A1`: 수용도(1~7, 최우선 지표). `S1`: 만족도. `S2`: 지각된 난이도(SEQ, 7 = 매우 쉬움)
 - `U1`: 응답 원값(today / last_day / billing_day / plus_month / unknown). `U1_correct`, `U2_correct`: 이해도 정답 여부(1/0). `U_score`: 두 문항 합(0~2). `U1_order`: 그 시행에서 보여 준 날짜 선택지 순서(시행마다 무작위, '잘 모르겠다'는 항상 마지막)
+- `sid`: 세션 ID. 모든 내보내기(trials·participants·events)에 들어간다. 같은 참가자 코드를 다른 세션이 쓰더라도 sid로 구분한다
+- `P3_1_past_subs`: P3=0일 때만 `yes`/`no`(과거 이용 경험). `screen_no_experience` = P3=0 & P3_1=no
 - `P5_discomfort`: 1~7 또는 `never`(해지해 본 적 없음). `P6_seen`: `|`로 이은 응답. `P6_asked`: `after`(최종 설문에서 물음) / `before`(2026-11-30 이전 기록, 사전 설문에서 물음)
 - `restarts`: 과업이 중단된 뒤 이어하기로 다시 시작한 횟수 (분석 시 확인)
 

@@ -8,7 +8,7 @@
   const CFG = window.STUDY_CONFIG;
   const SVC = CFG.SERVICE;
   const LS_KEY = 'streamon_cancel_study_v1';
-  const APP_VERSION = '2026-12-01.1';
+  const APP_VERSION = '2026-12-01.2';
   const SERVER_MIN_VERSION = '2026-11-30.4'; // apps-script/Code.gs의 SCRIPT_VERSION이 이보다 낮으면 경고
   const app = document.getElementById('app');
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -32,11 +32,17 @@
     if (!disk || !disk.sessions) return;
     const gone = new Set([...(DB.deleted || []), ...(disk.deleted || [])]);
     DB.deleted = [...gone];
-    for (const [code, ds] of Object.entries(disk.sessions)) {
+    for (const [key, ds] of Object.entries(disk.sessions)) {
       if (gone.has(ds.sid)) continue;
-      const ms = DB.sessions[code];
-      if (!ms) DB.sessions[code] = ds;
-      else if (ms.sid === ds.sid && (ds.rev || 0) > (ms.rev || 0) && ms !== S) DB.sessions[code] = ds;
+      // 저장 키는 보통 참가자 코드다. 같은 코드를 다른 세션이 쓰고 있으면 그 세션을 덮어쓰지 않고 '코드~세션ID앞8자리' 키로 따로 보관한다.
+      let k = key;
+      if (DB.sessions[k] && DB.sessions[k].sid !== ds.sid) {
+        const hit = Object.entries(DB.sessions).find(([, x]) => x.sid === ds.sid);
+        k = hit ? hit[0] : `${ds.code}~${String(ds.sid).slice(0, 8)}`;
+      }
+      const ms = DB.sessions[k];
+      if (!ms) DB.sessions[k] = ds;
+      else if (ms.sid === ds.sid && (ds.rev || 0) > (ms.rev || 0) && ms !== S) DB.sessions[k] = ds;
     }
     for (const [code, ms] of Object.entries(DB.sessions)) if (gone.has(ms.sid)) delete DB.sessions[code];
     DB.seq = Math.max(DB.seq || 0, disk.seq || 0);
@@ -525,9 +531,11 @@
     RT.screen = screen; RT.overlay = null; RT.menuOpen = false;
     if (screen === 'reason') RT.reason = null; // 사유 화면에 다시 들어오면 새로 선택
     RT.visits[screen] = (RT.visits[screen] || 0) + 1;
-    segSwitch(screen);
+    // 해지 완료 화면 도달 = 과업 성공 시점(계획안 5.4). 이 순간 체류 시간 집계를 끝내고, 완료 화면 자체의 체류 시간은 세지 않는다.
+    const reachComplete = screen === 'complete' && RT.completeT == null;
+    segSwitch(reachComplete ? null : screen);
     log('screen_view', { back, source });
-    if (screen === 'complete' && RT.completeT == null) { RT.completeT = performance.now(); log('task_complete'); }
+    if (reachComplete) { RT.completeT = performance.now(); log('task_complete'); }
     renderService();
     persistRT();
     window.scrollTo(0, 0);
@@ -620,6 +628,13 @@
     const adm = e.target.closest('[data-admin]');
     if (adm) { onAdmin(adm.dataset.admin, adm); return; }
     const el = e.target.closest('[data-act]');
+    // 해지 완료 화면에 도달한 뒤의 동작은 행동 지표(클릭·되돌아가기·체류)에 넣지 않는다. '홈으로'(설문으로 이동)만 동작하고, 나머지 클릭은 이벤트로만 남긴다.
+    if (RT.completeT != null) {
+      const act = el && !el.closest('[inert]') ? el.dataset.act : '';
+      log('click_after_complete', { act, label: (el ? el.dataset.label || el.textContent : e.target.textContent || '').trim().slice(0, 30) });
+      if (act === 'complete-home') handleServiceAct(act, el);
+      return;
+    }
     RT.counters.clicks_total++;
     const x = Math.round(e.clientX), y = Math.round(e.clientY);
     const disabled = !!(el && el.getAttribute('aria-disabled') === 'true');
@@ -638,6 +653,7 @@
   window.addEventListener('popstate', () => {
     if (VIEW.stage === 'service' && RT) {
       history.pushState({ svc: true }, '');
+      if (RT.completeT != null) { log('back_browser_after_complete'); return; }
       RT.counters.back_browser++;
       if (RT.overlay) { log('back_browser', { to: RT.screen }); closeOverlay('browser_back'); return; }
       const prev = RT.stack[RT.stack.length - 1];
@@ -808,6 +824,7 @@
   const P_OPTS = {
     P2: [['male', '남'], ['female', '여'], ['none', '응답하지 않음']],
     P3: [['0', '0개'], ['1', '1개'], ['2', '2개'], ['3', '3개'], ['4+', '4개 이상']],
+    P3_1: [['yes', '있다'], ['no', '없다']],
     P4: [['0', '0회'], ['1', '1회'], ['2-3', '2~3회'], ['4+', '4회 이상']],
     // P6은 모든 과업과 최종 설문을 마친 뒤에 묻는다(팀 피드백 2026-12-01). 보기는 실험 화면의 문구를 그대로 쓰지 않고 기능으로 적는다.
     P6: [['reason', '해지 사유를 고르는 화면'], ['alternative', '일시정지·요금제 변경 등 다른 방법을 안내하는 화면'], ['confirm', '해지할지 한 번 더 묻는 확인 창'], ['dontremember', '기억나지 않음'], ['never', '해지해 본 적 없음']],
@@ -862,6 +879,8 @@
       qNumber('P1', 'P1. 나이', '세'),
       qSingle('P2', 'P2. 성별', P_OPTS.P2, 'row'),
       qSingle('P3', 'P3. 현재 이용 중인 유료 구독 서비스 수', P_OPTS.P3, 'row'),
+      // 현재 이용 중인 구독이 없을 때만, 과거 이용 경험을 따로 묻는다(구독 경험 판별용).
+      ...(FORM.P3 === '0' ? [qSingle('P3_1', 'P3-1. 지금은 이용하지 않지만, 과거에 유료 구독 서비스를 이용해 본 적이 있습니까?', P_OPTS.P3_1, 'row')] : []),
       qSingle('P4', 'P4. 최근 1년간 구독을 직접 해지해 본 횟수', P_OPTS.P4, 'row'),
       qLikert('P5', 'P5. 구독을 해지할 때, 해지 방법을 찾거나 절차를 마치는 과정이 번거롭거나 어려웠던 적이 있다.', '전혀 그렇지 않다', '매우 그렇다', '보통', P5_NA),
     ].join(''), `<button class="btn primary" data-nav="pre-next">다음</button>`),
@@ -947,10 +966,12 @@
     if (cmd === 'intro-next') { S.consentAt = new Date().toISOString(); FORM = {}; setStage('pre'); return; }
     if (cmd === 'pre-next') {
       const p1 = Number(FORM.P1);
-      if (!validate(['P1', 'P2', 'P3', 'P4', 'P5'])) return;
+      if (!validate(['P1', 'P2', 'P3', ...(FORM.P3 === '0' ? ['P3_1'] : []), 'P4', 'P5'])) return;
       if (!(p1 >= 10 && p1 <= 100)) { document.querySelector('[data-qid="P1"]').classList.add('missing'); document.getElementById('form-error').textContent = '나이를 숫자로 정확히 입력해 주세요.'; return; }
       S.pre = { ...FORM, P1: p1 };
-      S.screening = { no_subscription_experience: FORM.P3 === '0' && FORM.P4 === '0' };
+      if (FORM.P3 !== '0') delete S.pre.P3_1;
+      // 구독 경험 없음 = 현재 이용 0개이고 과거에도 이용한 적 없음. (이전 기준 'P3=0 & P4=0'은 과거 이용자를 잘못 거를 수 있어 바꿈)
+      S.screening = { no_subscription_experience: FORM.P3 === '0' && FORM.P3_1 === 'no', rule: 'P3=0 & P3_1=no' };
       FORM = {};
       persist(S, 'pre');
       setStage(CFG.PRACTICE ? 'practice' : 'task');
@@ -1009,8 +1030,9 @@
   }
 
   /* ───────────────────────── 진행자 화면 ───────────────────────── */
+  const Counter0 = (arr) => arr.reduce((m, x) => { m[x] = (m[x] || 0) + 1; return m; }, {});
   function nextCode() {
-    const used = new Set(Object.keys(DB.sessions));
+    const used = new Set(Object.values(DB.sessions).map((x) => x.code));
     let n = DB.seq || 0, code;
     do { n++; code = CFG.CODE_PREFIX + String(n).padStart(CFG.CODE_DIGITS, '0'); } while (used.has(code));
     return code;
@@ -1055,7 +1077,8 @@
     const autoOrder = central ? null : peekOrder();
     const order = VIEW.order || 'auto';
     const counts = orderCounts();
-    const rows = Object.values(DB.sessions).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    const rows = Object.entries(DB.sessions).sort((a, b) => a[1].createdAt.localeCompare(b[1].createdAt));
+    const codeCount = Counter0(Object.values(DB.sessions).map((s) => s.code));
     return `<div class="admin">
       <header class="admin-top"><div><div class="kicker">진행자 화면 · 참가자에게 보여주지 마세요</div><h1>구독 해지 실험 · StreamOn</h1></div>
         <div class="admin-meta">U1 형식: <b>${CFG.U1_FORMAT === 'date' ? '날짜 선택지' : '원문 선택지'}${CFG.U1_BILLING_DAY === false ? '' : ' + 결제일 당일'}</b> · 수치 세트: <b>${CFG.NUMBER_SET_MODE === 'fixed' ? '고정' : '시행별 변경'}</b> · 기준일: <b>${fmtFull(baseDate())}</b> · 앱 ${APP_VERSION}</div></header>
@@ -1083,11 +1106,11 @@
         <div class="admin-row"><h2>참가자 기록 (${rows.length}명)</h2>
           <div class="admin-exports"><button class="btn ghost small" data-admin="exp-trials">trials.csv</button><button class="btn ghost small" data-admin="exp-participants">participants.csv</button><button class="btn ghost small" data-admin="exp-events">events.csv</button><button class="btn ghost small" data-admin="exp-json">전체 JSON</button></div></div>
         <table class="tbl"><thead><tr><th>코드</th><th>순서</th><th>상태</th><th>진행</th><th>시작</th><th>선별</th><th>저장</th><th></th></tr></thead><tbody>
-        ${rows.length ? rows.map((s) => `<tr><td>${esc(s.code)}</td><td>${s.order} (${s.orderSeq.map((c) => 'C' + c).join('→')})</td><td>${{ in_progress: '진행 중', completed: '완료', aborted: '중단' }[s.status] || s.status}</td>
+        ${rows.length ? rows.map(([key, s]) => `<tr><td>${esc(s.code)}${codeCount[s.code] > 1 ? ` <span class="warn" title="세션 ${esc(String(s.sid).slice(0, 8))}">코드 중복 · ${esc(String(s.sid).slice(0, 8))}</span>` : ''}</td><td>${s.order} (${s.orderSeq.map((c) => 'C' + c).join('→')})</td><td>${{ in_progress: '진행 중', completed: '완료', aborted: '중단' }[s.status] || s.status}</td>
           <td>${s.trials.filter((t) => t.survey).length}/${s.orderSeq.length}${s.final ? ' + 최종' : ''}</td><td>${new Date(s.createdAt).toLocaleString('ko-KR')}</td>
           <td>${s.screening && s.screening.no_subscription_experience ? '<span class="warn">구독 경험 없음</span>' : ''}</td>
           <td class="store-cell" id="store-${s.sid}">${storeCellHTML(s)}</td>
-          <td class="tbl-act">${s.rev ? `<button class="btn ghost small" data-admin="resync" data-v="${esc(s.code)}">다시 저장</button>` : ''}${s.status !== 'completed' ? `<button class="btn ghost small" data-admin="resume" data-v="${esc(s.code)}">이어하기</button>` : ''}<button class="btn ghost small" data-admin="dl" data-v="${esc(s.code)}">내려받기</button><button class="btn ghost small danger" data-admin="del" data-v="${esc(s.code)}">삭제</button></td></tr>`).join('') : '<tr><td colspan="8" class="muted">아직 기록이 없어요.</td></tr>'}
+          <td class="tbl-act">${s.rev ? `<button class="btn ghost small" data-admin="resync" data-v="${esc(key)}">다시 저장</button>` : ''}${s.status !== 'completed' ? `<button class="btn ghost small" data-admin="resume" data-v="${esc(key)}">이어하기</button>` : ''}<button class="btn ghost small" data-admin="dl" data-v="${esc(key)}">내려받기</button><button class="btn ghost small danger" data-admin="del" data-v="${esc(key)}">삭제</button></td></tr>`).join('') : '<tr><td colspan="8" class="muted">아직 기록이 없어요.</td></tr>'}
         </tbody></table>
         <p class="hint">기록은 항상 이 브라우저(localStorage)에 먼저 저장되고, 단계마다 Google 시트와 백업 폴더로 복사돼요. 시트 저장이 실패하면 30초마다 다시 보내요. 브라우저 데이터를 지우지 마세요. 과업 중 진행자 메뉴(완료하지 못함 기록 · 중단): Ctrl + Shift + X</p>
         <button class="btn ghost small danger" data-admin="wipe">전체 기록 삭제</button>
@@ -1097,12 +1120,13 @@
   const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
   function offlineCode() {
     let c;
-    do { c = 'X' + Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join(''); } while (DB.sessions[c]);
+    do { c = 'X' + Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join(''); } while (Object.values(DB.sessions).some((x) => x.code === c));
     return c;
   }
   let starting = false;
   async function startSession() {
     if (starting) return;
+    mergeFromStorage();
     if (pendingSync() && !confirm('아직 시트로 보내지 못한 기록이 있어요(아래 목록의 \'저장\' 열). 그래도 새 참가자를 시작할까요?\n기록은 브라우저에 있고 자동으로 다시 보내져요.')) return;
     const sid = uid();
     const want = VIEW.order && VIEW.order !== 'auto' ? VIEW.order : '';
@@ -1123,7 +1147,7 @@
     } else {
       if (!confirm('Google 시트 저장이 설정되지 않았어요. 이 브라우저에만 저장되고, 끝날 때 파일이 내려받아져요.\n그래도 시작할까요?')) return;
       code = (document.getElementById('adm-code') || {}).value?.trim() || nextCode();
-      if (DB.sessions[code]) { alert('이미 있는 참가자 코드예요. 다른 코드를 입력하거나 목록에서 이어하기를 눌러 주세요.'); return; }
+      if (Object.values(DB.sessions).some((x) => x.code === code)) { alert('이미 있는 참가자 코드예요. 다른 코드를 입력하거나 목록에서 이어하기를 눌러 주세요.'); return; }
       const m = /(\d+)$/.exec(code); if (m && code.startsWith(CFG.CODE_PREFIX)) DB.seq = Math.max(DB.seq || 0, Number(m[1]));
     }
     if (!order) {
@@ -1140,7 +1164,8 @@
       config: { U1_FORMAT: CFG.U1_FORMAT, U1_BILLING_DAY: CFG.U1_BILLING_DAY !== false, NUMBER_SET_MODE: CFG.NUMBER_SET_MODE, NUMBER_SETS: CFG.NUMBER_SETS, BASE_DATE: isoDate(baseDate()) },
       client: { ua: navigator.userAgent, screen: `${screen.width}x${screen.height}`, viewport: `${innerWidth}x${innerHeight}` },
     };
-    DB.sessions[code] = S; VIEW.order = null; VIEW.code = null; saveDB();
+    // 저장 키는 참가자 코드. 이미 같은 코드의 다른 세션이 있으면(예: 시트 미연결 상태에서 겹친 경우) 덮어쓰지 않고 '코드~세션ID' 키를 쓴다.
+    DB.sessions[DB.sessions[code] ? `${code}~${sid.slice(0, 8)}` : code] = S; VIEW.order = null; VIEW.code = null; saveDB();
     FORM = {}; history.pushState({ s: true }, '');
     setStage('intro');
   }
@@ -1200,7 +1225,7 @@
     }
     if (cmd === 'dir-choose') { chooseDir().then(render).catch((e) => { if (e.name !== 'AbortError') alert('폴더를 설정하지 못했어요: ' + e.message); }); return; }
     if (cmd === 'dir-regrant') { regrantDir().then(render).catch((e) => alert('권한을 받지 못했어요: ' + e.message)); return; }
-    if (cmd === 'del') { if (confirm(`${v} 기록을 이 브라우저에서 삭제할까요? (시트에 저장된 기록은 지워지지 않아요)`)) { const s = DB.sessions[v]; DB.deleted = [...(DB.deleted || []), s.sid]; delete DB.sessions[v]; saveDB(); render(); } return; }
+    if (cmd === 'del') { if (confirm(`${DB.sessions[v] ? DB.sessions[v].code : v} 기록을 이 브라우저에서 삭제할까요? (시트에 저장된 기록은 지워지지 않아요)`)) { const s = DB.sessions[v]; DB.deleted = [...(DB.deleted || []), s.sid]; delete DB.sessions[v]; saveDB(); render(); } return; }
     if (cmd === 'wipe') { if (confirm('이 브라우저의 모든 참가자 기록을 삭제할까요? 시트에 저장된 기록은 지워지지 않아요. 먼저 전체 JSON을 내보냈는지 확인하세요.') && confirm('정말 삭제할까요? 되돌릴 수 없어요.')) { DB = { sessions: {}, queue: [], seq: 0, deleted: [...(DB.deleted || []), ...Object.values(DB.sessions).map((s) => s.sid)] }; try { localStorage.setItem(LS_KEY, JSON.stringify(DB)); } catch (e) { /* ignore */ } render(); } return; }
     const all = Object.values(DB.sessions);
     const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '');
@@ -1221,7 +1246,7 @@
     for (const s of sessions) for (const t of s.trials) {
       if (!t.metrics) continue;
       out.push({
-        participant: s.code, order_group: s.order, trial: t.index, condition: 'C' + t.condition, number_set: t.numberSet, today: t.today, billing_date: t.billingDate, last_day: t.lastDay,
+        participant: s.code, sid: s.sid, order_group: s.order, trial: t.index, condition: 'C' + t.condition, number_set: t.numberSet, today: t.today, billing_date: t.billingDate, last_day: t.lastDay,
         restarts: t.restarts || 0, started_at: t.startedAt, ...t.metrics, ...(t.survey || {}),
       });
     }
@@ -1231,8 +1256,8 @@
     return sessions.map((s) => {
       const p = s.pre || {}, f = s.final || {};
       const r = {
-        participant: s.code, order_group: s.order, order_seq: s.orderSeq.map((c) => 'C' + c).join('-'), order_assignment: s.orderAssignment, status: s.status, created_at: s.createdAt, completed_at: s.completedAt || '',
-        P1_age: p.P1 ?? '', P2_gender: p.P2 ?? '', P3_subs: p.P3 ?? '', P4_cancels: p.P4 ?? '', P5_discomfort: p.P5 ?? '', P6_seen: (f.P6 || p.P6 || []).join('|'), P6_asked: f.P6 ? 'after' : p.P6 ? 'before' : '',
+        participant: s.code, sid: s.sid, order_group: s.order, order_seq: s.orderSeq.map((c) => 'C' + c).join('-'), order_assignment: s.orderAssignment, status: s.status, created_at: s.createdAt, completed_at: s.completedAt || '',
+        P1_age: p.P1 ?? '', P2_gender: p.P2 ?? '', P3_subs: p.P3 ?? '', P3_1_past_subs: p.P3_1 ?? '', P4_cancels: p.P4 ?? '', P5_discomfort: p.P5 ?? '', P6_seen: (f.P6 || p.P6 || []).join('|'), P6_asked: f.P6 ? 'after' : p.P6 ? 'before' : '',
         screen_no_experience: s.screening ? Number(s.screening.no_subscription_experience) : '',
       };
       for (const [k] of N_SCREENS) { const x = f[k] || {}; r[`N1_${k}`] = x.N1 || ''; r[`N2_${k}`] = x.N2 || ''; r[`N3_${k}`] = x.N3 || ''; }
@@ -1244,7 +1269,7 @@
     const out = [];
     for (const s of sessions) for (const t of s.trials) for (const e of t.events) {
       const { t: ms, ts, type, screen, overlay, ...rest } = e;
-      out.push({ participant: s.code, trial: t.index, condition: 'C' + t.condition, t_ms: ms, ts, type, screen, overlay, detail: JSON.stringify(rest) });
+      out.push({ participant: s.code, sid: s.sid, trial: t.index, condition: 'C' + t.condition, t_ms: ms, ts, type, screen, overlay, detail: JSON.stringify(rest) });
     }
     return out;
   }
@@ -1263,8 +1288,10 @@
   }
   function exportSession(s) {
     if (!s) return;
-    download(`${s.code}_session.json`, JSON.stringify(s, null, 1), 'application/json');
-    setTimeout(() => download(`${s.code}_trials.csv`, toCSV(trialRows([s]))), 300);
+    // 파일 이름에 세션 ID 앞 8자리를 붙여 같은 코드의 다른 세션 파일이 섞이지 않게 한다.
+    const base = `${s.code}_${String(s.sid || '').slice(0, 8)}`;
+    download(`${base}_session.json`, JSON.stringify(s, null, 1), 'application/json');
+    setTimeout(() => download(`${base}_trials.csv`, toCSV(trialRows([s]))), 300);
   }
 
   // 디버그/검증용

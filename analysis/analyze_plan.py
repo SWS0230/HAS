@@ -9,13 +9,18 @@
                     p_holm: 수용도(A1)는 H1 주 검정이라 단독, 나머지 지표는 하나의 비교군으로 Holm 보정(계획안 9.2)
   pairwise.csv      6개 쌍 비교. 연속·순서형 = Wilcoxon 부호순위, 이분형 = McNemar(정확 검정)
                     p_holm: 지표마다 6개 쌍 p값에 Holm 보정. 효과 크기 = 대응 순위이연 상관 r_rb
+  duplicates.csv    코드 중복(같은 코드, 다른 세션) 목록과 처리 결과
   drops.csv         9.3 두드러진 감소 구간(인접 조건, 수용도·만족도) + 만족도 집중 탐색 분석
   discomfort.csv    9.4 조건별 가장 불편했던 화면(D1) 빈도·비율, 화면별 통합 비율(노출 횟수 분모)
   necessity.csv     9.5 화면별 필요성(N1) 빈도·비율과 잠정 판정(필요성 높음/낮음)
   report.md         위 결과 요약
 
 분석 원칙(계획안 9.1~9.3)
-  - 지표마다 네 조건 값이 모두 있는 참가자만 쓴다(대응 자료). 유효 표본 수를 모든 표에 적는다.
+  - 지표마다 네 조건 값이 모두 있는 참가자만 쓴다(유효 대응 자료, 계획안 9.3). 전체 검정, 6개 쌍 비교, 9.3 감소 구간,
+    기술통계 모두 같은 참가자 집합으로 계산한다. 유효 표본 수(n)와 결측으로 빠진 참가자 수(n_all - n)를 모든 표에 적는다.
+  - 참가자 단위는 세션 ID(sid)다. 같은 참가자 코드를 서로 다른 세션이 쓰면(코드 중복) 응답이 섞이지 않도록 기본으로 그 코드를
+    분석에서 빼고 duplicates.csv에 적는다. 어느 세션을 쓸지 정한 뒤 --exclude <sid 앞 8자리>로 하나를 빼거나,
+    둘 다 다른 참가자가 맞으면 --allow-dup-codes로 둘 다 쓴다.
   - 완료 시간(total_time_ms, flow_time_ms)은 완료한 시행(completed = 1)만 쓴다. 미완료율은 completed로 따로 본다.
   - 조건 번호(C1~C4)로 짝을 짓는다. 과업 순번으로 짝짓지 않는다.
   - 차이는 '앞 조건 - 뒤 조건'이다(예: C1-C2의 차이가 양수면 C2에서 낮아짐).
@@ -28,7 +33,8 @@
   python3 analysis/analyze_plan.py -i 폴더 -o 폴더 --exclude P01,P02
   python3 analysis/analyze_plan.py --self-test           # 통계 함수 자체 점검
 
-참가자 제외: screen_no_experience = 1(구독 경험 없음)은 자동으로 뺀다. 예비실험 참가자 등은 --exclude로 뺀다.
+참가자 제외: screen_no_experience = 1(구독 경험 없음)은 자동으로 뺀다. 예비실험 참가자 등은 --exclude로 뺀다
+(참가자 코드 또는 세션 ID 앞부분, 쉼표로 구분).
 표준 라이브러리만 쓴다(Python 3.8 이상).
 """
 import argparse
@@ -236,17 +242,52 @@ def num(v):
         return None
 
 
-def load(indir, exclude):
+def unit(r):
+    """참가자 단위 키: 세션 ID가 있으면 sid, 없으면(예전 CSV) 참가자 코드."""
+    return r.get("sid") or r["participant"]
+
+
+def label(r):
+    return f"{r['participant']}({str(r.get('sid') or '')[:8]})" if r.get("sid") else r["participant"]
+
+
+def load(indir, exclude, allow_dup=False):
     trials = list(csv.DictReader(open(indir / "trials.csv", encoding="utf-8-sig")))
     parts_path = indir / "participants.csv"
     parts = list(csv.DictReader(open(parts_path, encoding="utf-8-sig"))) if parts_path.exists() else []
-    drop = set(exclude)
+    rows = trials + parts
+
+    def hit(r):  # --exclude: 코드가 같거나 sid가 그 문자열로 시작
+        return any(x == r["participant"] or (len(x) >= 6 and str(r.get("sid") or "").startswith(x)) for x in exclude)
+
+    drop, why = set(), {}
+    for r in rows:
+        if hit(r):
+            drop.add(unit(r)); why[unit(r)] = (label(r), "--exclude")
     for p in parts:
         if p.get("screen_no_experience") == "1":
-            drop.add(p["participant"])
-    trials = [t for t in trials if t["participant"] not in drop]
-    parts = [p for p in parts if p["participant"] not in drop]
-    return trials, parts, sorted(drop)
+            drop.add(unit(p)); why[unit(p)] = (label(p), "구독 경험 없음")
+    # 코드 중복: 같은 참가자 코드에 서로 다른 sid
+    sids = {}
+    for r in rows:
+        sids.setdefault(r["participant"], set()).add(unit(r))
+    dups = []
+    for code, ss in sorted(sids.items()):
+        live = sorted(x for x in ss if x not in drop)
+        if len(ss) > 1:
+            act = "둘 다 분석(--allow-dup-codes)" if allow_dup else ("해결됨(하나만 남음)" if len(live) <= 1 else "분석에서 뺌(확인 필요)")
+            dups.append({"participant": code, "sids": ", ".join(sorted(ss)), "remaining": ", ".join(live), "action": act})
+            if not allow_dup and len(live) > 1:
+                for x in live:
+                    drop.add(x); why[x] = (f"{code}({x[:8]})", "코드 중복")
+    # 한 세션 안에서 같은 조건이 두 번 이상 나오면 알린다(보통 생기지 않음)
+    seen = Counter((unit(t), t["condition"]) for t in trials)
+    for (u, c), n in seen.items():
+        if n > 1:
+            print(f"  경고: {u[:8]} 세션에 {c} 행이 {n}개 있어요. 마지막 행을 써요.")
+    trials = [t for t in trials if unit(t) not in drop]
+    parts = [p for p in parts if unit(p) not in drop]
+    return trials, parts, [f"{v[0]}: {v[1]}" for k, v in sorted(why.items(), key=lambda kv: kv[1][0])], dups
 
 
 def wide(trials, col, only_completed):
@@ -256,7 +297,7 @@ def wide(trials, col, only_completed):
         v = num(t.get(col))
         if only_completed and t.get("completed", "1") not in ("1", "1.0"):
             v = None
-        by.setdefault(t["participant"], {})[t["condition"]] = v
+        by.setdefault(unit(t), {})[t["condition"]] = v
     return by
 
 
@@ -299,28 +340,31 @@ def analyze(trials, parts):
         if not any(col in t for t in trials):
             continue
         by = wide(trials, col, only_done)
-        for c in CONDS:
-            v = [d[c] for d in by.values() if d.get(c) is not None]
-            desc.append({"metric": col, "name": name, "condition": c, "n": len(v),
+        n_all = len(by)
+        # 계획안 9.3: 전체 검정과 쌍별 비교 모두 '지표별 네 조건의 유효 대응 자료'로 분석한다. 아래 모든 계산이 이 집합을 쓴다.
+        cc = complete_cases(by, CONDS)
+        rows = [r for _, r in cc]
+        for j, c in enumerate(CONDS):
+            v = [r[j] for r in rows]
+            n_avail = sum(1 for d in by.values() if d.get(c) is not None)
+            desc.append({"metric": col, "name": name, "condition": c, "n": len(v), "n_available": n_avail, "n_all": n_all,
                          "mean": statistics.mean(v) if v else None, "sd": statistics.stdev(v) if len(v) > 1 else None,
                          "median": statistics.median(v) if v else None, "q1": quantile(v, 0.25) if v else None,
                          "q3": quantile(v, 0.75) if v else None, "min": min(v) if v else None, "max": max(v) if v else None})
-        cc = complete_cases(by, CONDS)
-        rows = [r for _, r in cc]
         if kind == "binary":
             res = cochran_q([[int(x) for x in r] for r in rows]) if len(rows) >= 2 else None
             test = "Cochran Q"
         else:
             res = friedman(rows) if len(rows) >= 2 else None
             test = "Friedman"
-        omni.append({"metric": col, "name": name, "test": test, "n": len(rows),
+        omni.append({"metric": col, "name": name, "test": test, "n": len(rows), "n_all": n_all, "n_missing": n_all - len(rows),
                      "stat": res["stat"] if res else None, "df": res["df"] if res else None,
                      "p": res["p"] if res else None, "kendall_W": (res or {}).get("W"),
                      "note": (res or {}).get("note", "표본 부족")})
         prs = []
         for a, b in PAIRS:
-            cc2 = complete_cases(by, [a, b])
-            x, y = [r[0] for _, r in cc2], [r[1] for _, r in cc2]
+            ia, ib = CONDS.index(a), CONDS.index(b)
+            x, y = [r[ia] for r in rows], [r[ib] for r in rows]
             row = {"metric": col, "name": name, "pair": f"{a}-{b}", "n": len(x)}
             if kind == "binary":
                 m = mcnemar_exact([int(v) for v in x], [int(v) for v in y]) if x else {"b": 0, "c": 0, "p": None}
@@ -341,8 +385,7 @@ def analyze(trials, parts):
         # 9.3 두드러진 감소 구간: 수용도·만족도
         if col in ("A1", "S1"):
             for a, b in ADJ:
-                cc2 = complete_cases(by, [a, b])
-                d = [r[0] - r[1] for _, r in cc2]
+                d = [r[CONDS.index(a)] - r[CONDS.index(b)] for r in rows]
                 if not d:
                     continue
                 med, share = statistics.median(d), sum(1 for v in d if v > 0) / len(d)
@@ -350,7 +393,7 @@ def analyze(trials, parts):
                               "mean_decrease": statistics.mean(d), "share_decreased": share,
                               "notable_drop": "예" if med >= 1 and share >= 0.5 else "아니오"})
             # 만족도 집중 탐색 분석(계획안 9.3 둘째 단락). 수용도에도 같은 방식으로 참고 계산한다.
-            cc4 = complete_cases(by, CONDS)
+            cc4 = cc
             if cc4:
                 tot = [r[0] - r[3] for _, r in cc4]
                 seg = {f"{a}→{b}": statistics.mean([r[CONDS.index(a)] - r[CONDS.index(b)] for _, r in cc4]) for a, b in ADJ}
@@ -413,13 +456,15 @@ def necessity(parts):
     return rows
 
 
-def report(out, desc, omni, pair, drops, disc, nec, n_part, dropped):
-    L = ["# 최종 연구 계획안 9장 분석 결과", "", f"- 분석 참가자: {n_part}명" + (f" (제외: {', '.join(dropped)})" if dropped else ""),
+def report(out, desc, omni, pair, drops, disc, nec, n_part, dropped, dups):
+    L = ["# 최종 연구 계획안 9장 분석 결과", "", f"- 분석 참가자: {n_part}명(세션 기준)" + (f" · 제외 {len(dropped)}명: {'; '.join(dropped)}" if dropped else ""),
+         "- 모든 검정·비교·기술통계는 지표마다 네 조건 값이 모두 있는 참가자(유효 대응 자료)로 계산했다. 표의 n이 그 수다(계획안 9.3).",
          "- 차이 = 앞 조건 - 뒤 조건. 양수면 뒤 조건에서 낮아짐. r_rb = 대응 순위이연 상관(-1~1).",
          "- 유의하지 않음은 차이가 없다는 뜻이 아니다. 보조 지표는 탐색적으로 해석한다.", "", "## 4조건 전체 검정", "",
-         "| 지표 | 검정 | n | 통계량 | p | p(Holm) | 비교군 | Kendall's W |", "|---|---|---|---|---|---|---|---|"]
+         "| 지표 | 검정 | n (결측 제외) | 통계량 | p | p(Holm) | 비교군 | Kendall's W |", "|---|---|---|---|---|---|---|---|"]
     for r in omni:
-        L.append(f"| {r['name']} | {r['test']} | {r['n']} | {fmt(r['stat'], 2)} | {fmtp(r['p'])} | {fmtp(r.get('p_holm'))} | {r.get('family', '')} | {fmt(r.get('kendall_W'))} |")
+        miss = f" ({r['n_missing']}명 제외)" if r.get("n_missing") else ""
+        L.append(f"| {r['name']} | {r['test']} | {r['n']}{miss} | {fmt(r['stat'], 2)} | {fmtp(r['p'])} | {fmtp(r.get('p_holm'))} | {r.get('family', '')} | {fmt(r.get('kendall_W'))} |")
     L += ["", "## 조건별 중앙값 (평균)", "", "| 지표 | " + " | ".join(CONDS) + " |", "|---|" + "---|" * 4]
     by = OrderedDict()
     for d in desc:
@@ -442,6 +487,10 @@ def report(out, desc, omni, pair, drops, disc, nec, n_part, dropped):
         if r["condition"] == "전체(노출 대비)":
             L.append(f"| {r['label']} | {r['n_trials']} | {r['chosen']} | {fmt(r['share'], 2)} |")
     L += ["", "조건별 빈도는 `discomfort.csv`에 있다. 자유응답(D2, N2·N3)의 유형 분류는 사람이 한다(9.4·9.6)."]
+    if dups:
+        L += ["", "## 코드 중복 (같은 코드, 다른 세션)", "", "| 코드 | 세션 | 처리 |", "|---|---|---|"]
+        for d in dups:
+            L.append(f"| {d['participant']} | {d['sids']} | {d['action']} |")
     (out / "report.md").write_text("\n".join(L) + "\n", encoding="utf-8")
 
 
@@ -479,7 +528,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-i", "--input", default=str(ROOT / "data" / "merged"), help="trials.csv·participants.csv 폴더 (기본: data/merged)")
     ap.add_argument("-o", "--out", default=str(ROOT / "data" / "analysis"), help="출력 폴더 (기본: data/analysis)")
-    ap.add_argument("--exclude", default="", help="분석에서 뺄 참가자 코드, 쉼표로 구분 (예: 예비실험 참가자)")
+    ap.add_argument("--exclude", default="", help="분석에서 뺄 참가자 코드 또는 세션 ID 앞부분(6자 이상), 쉼표로 구분")
+    ap.add_argument("--allow-dup-codes", action="store_true", help="같은 코드의 다른 세션을 서로 다른 참가자로 보고 모두 분석")
     ap.add_argument("--self-test", action="store_true", help="통계 함수 자체 점검만 실행")
     a = ap.parse_args()
     if a.self_test:
@@ -488,19 +538,21 @@ def main():
     indir = Path(a.input)
     if not (indir / "trials.csv").exists():
         sys.exit(f"{indir / 'trials.csv'}가 없어요. 먼저 python3 analysis/merge_sessions.py를 실행해 주세요.")
-    trials, parts, dropped = load(indir, [x.strip() for x in a.exclude.split(",") if x.strip()])
+    trials, parts, dropped, dups = load(indir, [x.strip() for x in a.exclude.split(",") if x.strip()], a.allow_dup_codes)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     desc, omni, pair, drops = analyze(trials, parts)
     disc, nec = discomfort(trials), necessity(parts)
-    for name, rows in [("descriptives", desc), ("omnibus", omni), ("pairwise", pair), ("drops", drops), ("discomfort", disc), ("necessity", nec)]:
+    for name, rows in [("descriptives", desc), ("omnibus", omni), ("pairwise", pair), ("drops", drops), ("discomfort", disc), ("necessity", nec), ("duplicates", dups)]:
         write_csv(out / f"{name}.csv", rows)
-    n_part = len({t["participant"] for t in trials})
-    report(out, desc, omni, pair, drops, disc, nec, n_part, dropped)
+    n_part = len({unit(t) for t in trials})
+    report(out, desc, omni, pair, drops, disc, nec, n_part, dropped, dups)
     print(f"참가자 {n_part}명 분석 → {out} (report.md 먼저 보기)")
+    for d in dups:
+        print(f"  코드 중복 {d['participant']}: {d['sids']} → {d['action']}")
     for r in omni:
-        if r["n"] < len({t['participant'] for t in trials}):
-            print(f"  참고: {r['name']}는 네 조건 값이 모두 있는 {r['n']}명만 분석")
+        if r["n"] < n_part:
+            print(f"  참고: {r['name']}는 네 조건 값이 모두 있는 {r['n']}명만 분석(전체 검정·쌍별 비교·기술통계 공통)")
 
 
 if __name__ == "__main__":

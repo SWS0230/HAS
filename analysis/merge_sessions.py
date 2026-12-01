@@ -16,6 +16,7 @@
 
 같은 세션(sid)이 여러 파일에 있으면(브라우저 백업, Drive 원본 등) 하나만 쓴다: 완료된 기록, 그다음 더 많이 저장된(rev) 기록.
 서로 다른 세션이 같은 참가자 코드를 쓰면 둘 다 남기고 경고한다(코드는 시트가 발급하므로 보통 생기지 않음).
+모든 CSV에 세션 ID(sid) 열이 있으므로, 같은 코드라도 sid로 구분된다. analyze_plan.py는 sid를 참가자 단위로 쓴다.
 표준 라이브러리만 쓴다.
 """
 import argparse
@@ -53,7 +54,7 @@ def trial_rows(sessions):
             if not t.get("metrics"):
                 continue
             row = {
-                "participant": s["code"], "order_group": s.get("order"), "trial": t["index"],
+                "participant": s["code"], "sid": s.get("sid"), "order_group": s.get("order"), "trial": t["index"],
                 "condition": f"C{t['condition']}", "number_set": t.get("numberSet"), "today": t.get("today"),
                 "billing_date": t.get("billingDate"), "last_day": t.get("lastDay"),
                 "restarts": t.get("restarts") or 0, "started_at": t.get("startedAt"),
@@ -70,11 +71,11 @@ def participant_rows(sessions):
         p, f = s.get("pre") or {}, s.get("final") or {}
         scr = s.get("screening")
         r = {
-            "participant": s["code"], "order_group": s.get("order"),
+            "participant": s["code"], "sid": s.get("sid"), "order_group": s.get("order"),
             "order_seq": "-".join(f"C{c}" for c in s.get("orderSeq", [])),
             "order_assignment": s.get("orderAssignment"), "status": s.get("status"),
             "created_at": s.get("createdAt"), "completed_at": s.get("completedAt") or "",
-            "P1_age": p.get("P1", ""), "P2_gender": p.get("P2", ""), "P3_subs": p.get("P3", ""),
+            "P1_age": p.get("P1", ""), "P2_gender": p.get("P2", ""), "P3_subs": p.get("P3", ""), "P3_1_past_subs": p.get("P3_1", ""),
             "P4_cancels": p.get("P4", ""), "P5_discomfort": p.get("P5", ""),
             # P6은 2026-12-01부터 최종 설문 마지막에 묻는다(final.P6). 그 전 기록은 사전 설문(pre.P6)에 있다.
             "P6_seen": "|".join(f.get("P6") or p.get("P6") or []),
@@ -96,7 +97,7 @@ def event_rows(sessions):
             for e in t.get("events", []):
                 rest = {k: v for k, v in e.items() if k not in ("t", "ts", "type", "screen", "overlay")}
                 out.append({
-                    "participant": s["code"], "trial": t["index"], "condition": f"C{t['condition']}",
+                    "participant": s["code"], "sid": s.get("sid"), "trial": t["index"], "condition": f"C{t['condition']}",
                     "t_ms": e.get("t"), "ts": e.get("ts"), "type": e.get("type"), "screen": e.get("screen"),
                     "overlay": e.get("overlay"), "detail": json.dumps(rest, ensure_ascii=False, separators=(",", ":")),
                 })
@@ -143,7 +144,8 @@ def main():
         codes.setdefault(s.get("code"), []).append(s)
     for code, group in codes.items():
         if len(group) > 1:
-            print(f"경고: 서로 다른 세션 {len(group)}개가 같은 코드 {code}를 써요. 둘 다 남겼어요. sid: " + ", ".join(str(g.get('sid'))[:8] for g in group))
+            print(f"경고: 서로 다른 세션 {len(group)}개가 같은 코드 {code}를 써요. 둘 다 남겼어요(sid 열로 구분). sid: " + ", ".join(str(g.get('sid'))[:8] for g in group))
+            print("      analyze_plan.py는 이 코드를 기본으로 분석에서 빼요. 어느 세션을 쓸지 정한 뒤 --exclude <sid 앞 8자리>로 하나를 빼거나 --allow-dup-codes를 쓰세요.")
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
