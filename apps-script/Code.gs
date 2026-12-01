@@ -15,9 +15,15 @@
  *   - 형식·크기 검사를 통과하지 못한 요청은 거절한다.
  */
 
-var SCRIPT_VERSION = '2026-11-30.4'; // 웹(docs/app.js)의 SERVER_MIN_VERSION과 맞춘다
+var SCRIPT_VERSION = '2026-12-02.1'; // 웹(docs/app.js)의 SERVER_MIN_VERSION과 맞춘다
 var SHEET_NAMES = ['assign', 'sessions', 'participants', 'trials', 'events', 'ping'];
-var ORDERS = ['A', 'B', 'C', 'D']; // 균형 라틴방격 순서(docs/config.js의 ORDERS)
+// 조건 순서 24가지(4!)를 균형 라틴방격 6개 묶음으로 나눈 이름. docs/config.js의 ORDERS와 이름이 같아야 한다.
+var ORDER_BLOCKS = [
+  ['A1', 'A2', 'A3', 'A4'], ['B1', 'B2', 'B3', 'B4'], ['C1', 'C2', 'C3', 'C4'],
+  ['D1', 'D2', 'D3', 'D4'], ['E1', 'E2', 'E3', 'E4'], ['F1', 'F2', 'F3', 'F4'],
+];
+var ORDERS = [].concat.apply([], ORDER_BLOCKS);
+var DATA_SHEETS = ['sessions', 'participants', 'trials', 'events'];
 var RAW_FOLDER_NAME = 'HAS_raw_backup';
 var STUDY_ID = 'HAS5-cancel-2026';
 var DEFAULT_STUDY_KEY = '13a7bf2477bbcf53'; // docs/config.js의 SHEETS_KEY와 같아야 한다. 바꾸면 두 곳 모두 바꾼다.
@@ -87,8 +93,9 @@ function ping_() {
 /**
  * 참가자 코드와 조건 순서를 발급한다. 잠금 안에서 처리하므로 여러 PC가 동시에 요청해도 코드가 겹치지 않는다.
  *  - 코드: P01, P02 … (스크립트 속성 CODE_SEQ로 센다. 시트 행을 지워도 번호가 되돌아가지 않는다.)
- *  - 순서: A~D를 무작위로 섞은 4개 묶음에서 차례로 꺼낸다(모든 PC 통틀어 4명마다 A~D 한 번씩).
- *    진행자가 순서를 직접 고르면 그 순서를 쓰고, 현재 묶음에 있으면 묶음에서 뺀다.
+ *  - 순서: 24가지 순서를 한 바퀴(24명) 동안 한 번씩만 배정한다. 한 바퀴는 묶음 6개(균형 라틴방격)를 무작위 차례로 쓰고,
+ *    묶음 안의 4가지 순서도 무작위 차례로 꺼낸다. 그래서 4명마다 자리·이월 균형이 맞고, 24명이면 24가지가 모두 한 번씩 나온다.
+ *    진행자가 순서를 직접 고르면 그 순서를 쓰고, 이번 바퀴에 아직 남아 있으면 남은 목록에서 뺀다.
  *  - 같은 세션(sid)이 다시 요청하면(응답을 못 받아 재시도한 경우) 처음 발급한 값을 그대로 돌려준다.
  */
 function register_(b) {
@@ -106,22 +113,30 @@ function register_(b) {
   }
   var props = PropertiesService.getScriptProperties();
   var n = Number(props.getProperty('CODE_SEQ') || 0) + 1;
-  var queue = JSON.parse(props.getProperty('ORDER_QUEUE') || '[]');
-  if (!queue.length) queue = shuffle_(ORDERS.slice());
+  var cycle = nonEmpty_(JSON.parse(props.getProperty('ORDER_CYCLE') || '[]'));
+  if (!cycle.length) cycle = newCycle_();
   var requested = ORDERS.indexOf(b.order) >= 0 ? b.order : '';
   var order, assignment;
   if (requested) {
     order = requested; assignment = 'manual';
-    var qi = queue.indexOf(requested); if (qi >= 0) queue.splice(qi, 1);
+    cycle.forEach(function (blk) { var qi = blk.indexOf(requested); if (qi >= 0) blk.splice(qi, 1); });
   } else {
-    order = queue.shift(); assignment = 'auto';
+    order = cycle[0].shift(); assignment = 'auto';
   }
   var code = 'P' + (n < 10 ? '0' + n : String(n));
   props.setProperty('CODE_SEQ', String(n));
-  props.setProperty('ORDER_QUEUE', JSON.stringify(queue));
+  props.setProperty('ORDER_CYCLE', JSON.stringify(nonEmpty_(cycle)));
   var row = { n: n, code: code, order: order, assignment: assignment, sid: b.sid, requested: requested, assigned_at: new Date().toISOString(), client: String(b.client || '').slice(0, 40) };
   sh.getRange(sh.getLastRow() + 1, 1, 1, head.length).setValues([head.map(function (k) { return cell_(row[k]); })]);
   return { ok: true, n: n, code: code, order: order, assignment: assignment, version: SCRIPT_VERSION };
+}
+
+/** 새 바퀴: 묶음 6개의 차례와 각 묶음 안 4가지 순서의 차례를 무작위로 섞는다. */
+function newCycle_() {
+  return shuffle_(ORDER_BLOCKS.map(function (blk) { return shuffle_(blk.slice()); }));
+}
+function nonEmpty_(cycle) {
+  return (Array.isArray(cycle) ? cycle : []).filter(function (blk) { return Array.isArray(blk) && blk.length; });
 }
 
 function shuffle_(a) {
@@ -131,18 +146,24 @@ function shuffle_(a) {
 
 /**
  * (직접 실행) 예비실험이 끝나고 본실험을 P01부터 다시 시작할 때 한 번 실행한다.
- * 코드 번호와 순서 묶음을 처음으로 되돌리고, 지금까지의 assign 탭은 이름을 바꿔 보관한다.
- * 예비실험 기록(sessions 등 탭의 P01…)은 먼저 지우거나 다른 곳으로 옮겨 둔다. 남겨 두면 본실험 P01이 '코드 중복'으로 표시된다.
+ *  - 코드 번호와 순서 배정을 처음으로 되돌린다(다음 참가자 P01, 24가지 순서 새 바퀴).
+ *  - 지금까지의 assign, sessions, participants, trials, events 탭은 지우지 않고 이름 뒤에 '_old_날짜시각'을 붙여 보관한다.
+ *    그래서 예비실험의 P01과 본실험의 P01이 같은 탭에 섞이지 않는다(코드 중복이 생기지 않음).
+ *  - Drive의 원본 JSON은 파일 이름에 세션 ID가 들어 있어 겹치지 않으므로 그대로 둔다.
  */
 function resetAssignments() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sh = ss.getSheetByName('assign');
-  if (sh) sh.setName('assign_old_' + Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyyMMdd_HHmm'));
-  ss.insertSheet('assign');
+  var stamp = Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyyMMdd_HHmm');
+  ['assign'].concat(DATA_SHEETS).forEach(function (name) {
+    var sh = ss.getSheetByName(name);
+    if (sh) sh.setName(name + '_old_' + stamp);
+    ss.insertSheet(name);
+  });
   var props = PropertiesService.getScriptProperties();
   props.deleteProperty('CODE_SEQ');
   props.deleteProperty('ORDER_QUEUE');
-  Logger.log('코드 발급을 초기화했어요. 다음 참가자는 P01이에요.');
+  props.deleteProperty('ORDER_CYCLE');
+  Logger.log('코드 발급을 초기화했어요. 다음 참가자는 P01이에요. 예전 탭은 이름 뒤에 _old_' + stamp + '를 붙여 보관했어요.');
 }
 
 function save_(b) {

@@ -8,8 +8,8 @@
   const CFG = window.STUDY_CONFIG;
   const SVC = CFG.SERVICE;
   const LS_KEY = 'streamon_cancel_study_v1';
-  const APP_VERSION = '2026-12-01.2';
-  const SERVER_MIN_VERSION = '2026-11-30.4'; // apps-script/Code.gs의 SCRIPT_VERSION이 이보다 낮으면 경고
+  const APP_VERSION = '2026-12-02.1';
+  const SERVER_MIN_VERSION = '2026-12-02.1'; // apps-script/Code.gs의 SCRIPT_VERSION이 이보다 낮으면 경고
   const app = document.getElementById('app');
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const won = (n) => n.toLocaleString('ko-KR') + '원';
@@ -46,6 +46,8 @@
     }
     for (const [code, ms] of Object.entries(DB.sessions)) if (gone.has(ms.sid)) delete DB.sessions[code];
     DB.seq = Math.max(DB.seq || 0, disk.seq || 0);
+    const left = (c) => (Array.isArray(c) ? c.reduce((a, blk) => a + (Array.isArray(blk) ? blk.length : 0), 0) : Infinity);
+    if (left(disk.orderCycle) < left(DB.orderCycle)) DB.orderCycle = disk.orderCycle;
   }
   window.addEventListener('storage', (e) => {
     if (e.key !== LS_KEY) return;
@@ -906,6 +908,8 @@
       `<div class="card"><p>다음 과업도 멤버십을 해지하는 과업이에요. 다음 과업은 다른 계정으로 진행해요.</p></div>`,
       `<button class="btn primary" data-nav="between-next">다음 과업으로</button>`),
     final: renderFinal,
+    interview: renderInterview,
+    debrief: renderDebrief,
     end: () => studyShell('완료', '모든 과업을 마쳤어요', '참여해 주셔서 감사합니다. 진행자의 안내를 기다려 주세요.',
       `<div class="card"><p>응답이 저장되었어요.</p></div>`, `<button class="btn ghost small" data-nav="to-admin">진행자 화면</button>`),
   };
@@ -959,6 +963,58 @@
     return studyShell(`최종 설문 ${total}/${total}`, '마지막 질문이에요', '이번 실험이 아니라, 평소 실제 서비스에서 구독을 해지했던 경험을 떠올려 주세요.',
       qMulti('P6', 'P6. 이번 실험 전에 실제 서비스에서 구독을 해지하면서 본 적 있는 화면을 모두 고르세요. (복수 선택)', P_OPTS.P6, ['dontremember', 'never']),
       `<button class="btn primary" data-nav="final-submit">제출하기</button>`);
+  }
+
+  /* ───────────────────────── 최종 인터뷰 · 사후 설명 (계획안 7장 7·8단계) ───────────────────────── */
+  const flowText = (c) => FLOW[c].filter((x) => x !== 'complete').map((x) => SCREEN_LABEL[x].replace('해지 ', '').replace(' 팝업', '')).join(' → ');
+  const INTERVIEW_QS = [
+    ['I1', '네 번의 해지 과정 중 실제 서비스에서 만난다면 가장 받아들이기 쉬웠던 과정과 가장 받아들이기 어려웠던 과정은 무엇인가요? 왜 그렇게 느끼셨나요?'],
+    ['I2', null], // 참가자 응답에 맞춘 질문(interviewProbe)
+    ['I3', '해지를 막거나 다른 선택으로 이끈다고 느낀 화면이 있었나요? 반대로 해지할 때 도움이 됐던 화면은 무엇인가요?'],
+    ['I4', '과업마다 계정 정보와 결제일이 달라진 것이 어색하거나 헷갈리지 않았나요?'],
+    ['I5', '실험을 하면서 이상하거나 헷갈렸던 점, 더 하고 싶은 말이 있으신가요?'],
+  ];
+  // 수용도(A1) 차이가 가장 큰 두 과업을 골라 그 차이를 묻는다(계획안 9.6: 수용도 변화와 이유 연결). 모두 같으면 그 이유를 묻는다.
+  function interviewProbe() {
+    const ts = S.trials.filter((t) => t.survey && t.survey.A1 != null);
+    let best = null;
+    for (let i = 0; i < ts.length; i++) for (let j = i + 1; j < ts.length; j++) {
+      const d = Math.abs(Number(ts[i].survey.A1) - Number(ts[j].survey.A1));
+      if (!best || d > best.d) best = { a: ts[i], b: ts[j], d };
+    }
+    if (!best) return { text: '네 번의 해지 과정에서 무엇이 가장 달랐다고 느끼셨나요?' };
+    if (best.d === 0) return { text: `네 과업 모두 '받아들일 수 있다' 문항에 ${best.a.survey.A1}점을 주셨어요. 과정 사이에 차이를 느끼지 못하셨나요, 아니면 다른 이유가 있었나요?` };
+    const [hi, lo] = Number(best.a.survey.A1) >= Number(best.b.survey.A1) ? [best.a, best.b] : [best.b, best.a];
+    return { text: `${hi.index}번째 과업에는 '받아들일 수 있다' 문항에 ${hi.survey.A1}점, ${lo.index}번째 과업에는 ${lo.survey.A1}점을 주셨어요. 두 과정에서 무엇이 달랐나요?` };
+  }
+  function renderInterview() {
+    if (S.interview && !Object.keys(FORM).length) INTERVIEW_QS.forEach(([id]) => { if (S.interview[id]) FORM[id] = S.interview[id]; });
+    const probe = interviewProbe().text;
+    const rows = S.trials.filter((t) => t.survey).map((t) => {
+      const v = t.survey;
+      return `<tr><td>${t.index}번째</td><td>${esc(flowText(t.condition))}</td><td>${esc(v.A1)}</td><td>${esc(v.S1)}</td><td>${esc(v.S2)}</td><td>${esc(D_LABEL[v.D1] ? D_LABEL[v.D1].replace(/ \(.*\)$/, '') : v.D1 || '')}</td></tr>`;
+    }).join('');
+    const qs = INTERVIEW_QS.map(([id, q], i) => qText(id, `Q${i + 1}. ${q || probe}`, '진행자 메모 (선택)', 2)).join('');
+    return studyShell('최종 인터뷰 · 진행자가 진행해요', '몇 가지만 더 여쭤볼게요', '진행자가 아래 질문을 차례로 묻고 답을 간단히 받아 적어요. 3~5분 정도 걸려요. 정답은 없어요.',
+      `<div class="card iv-guide"><p class="muted"><b>진행자 안내</b> · 질문을 그대로 읽고, 답을 평가하거나 이유를 캐묻지 말고 들은 그대로 적어 주세요. 메모는 모두 선택이에요. 참가자가 답하기 어려워하면 다음 질문으로 넘어가요.</p>
+        <table class="tbl iv-tbl"><thead><tr><th>과업</th><th>거친 화면</th><th>받아들일 수 있음</th><th>만족</th><th>쉬움</th><th>가장 불편했던 화면</th></tr></thead><tbody>${rows}</tbody></table>
+        <p class="hint">점수는 1~7점(높을수록 그렇다·만족·쉬움). 참가자와 함께 보며 떠올리는 데 써요.</p></div>${qs}`,
+      `<button class="btn primary" data-nav="interview-done">인터뷰 마치기</button>`);
+  }
+  function renderDebrief() {
+    return studyShell('사후 설명', '실험의 목적을 알려 드릴게요', '참여해 주셔서 감사합니다. 진행자가 함께 읽어 드려요.',
+      `<div class="card debrief"><ul class="plain">
+        <li>이번 실험은 구독 해지 과정에 확인·안내 화면이 늘어날 때, 이용자가 그 해지 절차를 <b>받아들일 수 있다고 느끼는지</b> 알아보기 위한 것이었어요.</li>
+        <li>네 번의 해지 과정은 화면 구성이 서로 달랐어요.
+          <ul><li>기본 과정: 해지 결과 요약을 보고 해지</li><li>기본 과정에 해지 사유 선택이 추가된 과정</li><li>여기에 유지 대안(일시정지·요금제 변경) 안내가 추가된 과정</li><li>여기에 마지막으로 한 번 더 묻는 재확인 창이 추가된 과정</li></ul>
+          네 과정을 하는 순서는 참가자마다 다르게 정해졌어요.</li>
+        <li>과업마다 계정 정보와 결제일이 달랐던 것은, 앞 과업에서 본 답을 기억해서 고르지 않고 화면을 보고 답하도록 하기 위해서였어요.</li>
+        <li>StreamOn은 연구용으로 만든 가상 서비스예요. 실제 결제나 해지는 일어나지 않았어요.</li>
+        <li>어떤 응답도 맞거나 틀린 것이 아니에요. 응답은 참가자 코드(${esc(S.code)})로만 저장되고 연구 목적으로만 쓰여요.</li>
+        <li>응답을 연구에 쓰지 않기를 원하시면 지금 진행자에게 말씀해 주세요. 분석에서 빼 드려요.</li>
+      </ul></div>
+      <div class="card debrief-ask"><p><b>부탁드려요</b> · 아직 참여하지 않은 분들의 응답에 영향을 줄 수 있어서, 실험이 모두 끝날 때까지 실험 내용(화면 구성, 질문)을 다른 사람에게 이야기하지 말아 주세요.</p></div>`,
+      `<button class="btn ghost small" data-nav="debrief-withdraw">진행자: 참가자가 기록 사용 철회를 요청함</button><button class="btn primary" data-nav="debrief-done">확인했어요</button>`);
   }
 
   function onNav(cmd) {
@@ -1021,7 +1077,25 @@
         if (CFG.AUTO_DOWNLOAD_ON_FINISH === true || (CFG.AUTO_DOWNLOAD_ON_FINISH === 'fallback' && !local && !sheet)) exportSession(done);
       });
       FORM = {};
-      setStage('end');
+      setStage('interview');
+      return;
+    }
+    if (cmd === 'interview-done') {
+      // 인터뷰 메모는 모두 선택. 비어 있어도 넘어간다.
+      const iv = { probe: interviewProbe().text };
+      INTERVIEW_QS.forEach(([id]) => { iv[id] = (FORM[id] || '').trim(); });
+      S.interview = iv; S.interviewAt = new Date().toISOString();
+      persist(S, 'interview');
+      FORM = {}; setStage('debrief'); return;
+    }
+    if (cmd === 'debrief-done' || cmd === 'debrief-withdraw') {
+      if (cmd === 'debrief-withdraw') {
+        if (!confirm('참가자가 이번 기록을 연구에 쓰지 않기를 원한다고 표시할까요?\n기록은 지워지지 않고 \'철회\'로 표시되며, 분석 스크립트가 자동으로 뺍니다.')) return;
+        S.withdrawnAt = new Date().toISOString();
+      }
+      S.debriefAt = new Date().toISOString();
+      persist(S, cmd === 'debrief-withdraw' ? 'withdrawn' : 'debrief');
+      FORM = {}; setStage('end'); return;
     }
   }
   function setStage(stage, page = 0) {
@@ -1037,14 +1111,27 @@
     do { n++; code = CFG.CODE_PREFIX + String(n).padStart(CFG.CODE_DIGITS, '0'); } while (used.has(code));
     return code;
   }
-  function peekOrder() {
-    if (!DB.queue || !DB.queue.length) {
-      const b = Object.keys(CFG.ORDERS);
-      for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; }
-      DB.queue = b; saveDB();
-    }
-    return DB.queue[0];
+  // 순서 묶음: 이름의 첫 글자(A~F)가 같은 4가지 순서가 균형 라틴방격 하나다(config.js ORDERS 설명).
+  function orderBlocks() {
+    const m = {};
+    Object.keys(CFG.ORDERS).forEach((k) => { (m[k[0]] = m[k[0]] || []).push(k); });
+    return Object.values(m);
   }
+  // 시트에 연결되지 않았을 때 이 PC 안에서 쓰는 배정. 시트(Code.gs register_)와 같은 방식: 24가지를 한 바퀴에 한 번씩, 묶음 단위로.
+  function orderCycle() {
+    const ok = (c) => Array.isArray(c) && c.length && c.every((blk) => Array.isArray(blk) && blk.length && blk.every((k) => CFG.ORDERS[k]));
+    if (!ok(DB.orderCycle)) { DB.orderCycle = shuffleArr(orderBlocks().map((blk) => shuffleArr(blk))); saveDB(); }
+    return DB.orderCycle;
+  }
+  function peekOrder() { return orderCycle()[0][0]; }
+  function takeOrder(k) {
+    const c = orderCycle();
+    c.forEach((blk) => { const i = blk.indexOf(k); if (i >= 0) blk.splice(i, 1); });
+    DB.orderCycle = c.filter((blk) => blk.length);
+    saveDB();
+  }
+  // 예전 Code.gs(2026-11-30.4 이하)는 A~D를 돌려준다. 새 이름의 묶음 A와 같은 순서라 그대로 옮겨 쓴다.
+  const LEGACY_ORDER = { A: 'A1', B: 'A2', C: 'A3', D: 'A4' };
   function orderCounts() {
     const c = Object.fromEntries(Object.keys(CFG.ORDERS).map((k) => [k, 0]));
     Object.values(DB.sessions).forEach((s) => { if (s.status !== 'aborted' && c[s.order] !== undefined) c[s.order]++; });
@@ -1088,9 +1175,13 @@
           ${central
             ? `<label class="field">참가자 코드<input id="adm-code" value="" placeholder="시작하면 시트에서 발급돼요 (P01, P02 …)" disabled></label>`
             : `<label class="field">참가자 코드 <span class="warn">로컬 발급 · 시트 미연결</span><input id="adm-code" value="${esc(code)}"></label>`}
-          <div class="field">조건 순서 (균형 라틴방격)
-            <div class="orders"><button type="button" class="ord${order === 'auto' ? ' on' : ''}" data-admin="order" data-v="auto"><b>자동 배정</b><span>${central ? '시트에서 배정' : `이 PC: ${autoOrder}`}</span><small>권장</small></button>${Object.entries(CFG.ORDERS).map(([k, seq]) => `<button type="button" class="ord${order === k ? ' on' : ''}" data-admin="order" data-v="${k}"><b>${k}</b><span>${seq.map((c) => 'C' + c).join(' → ')}</span><small>이 PC ${counts[k]}명</small></button>`).join('')}</div>
-            <p class="hint">${central ? '자동 배정은 시트가 모든 PC를 통틀어 A~D를 4명 단위로 섞어 배정해요. 여러 팀원이 동시에 진행해도 코드가 겹치지 않고 순서 균형이 유지돼요.' : '시트에 연결되지 않아 이 PC 안에서만 코드와 순서를 정해요. 여러 PC에서 동시에 진행하면 코드가 겹칠 수 있어요.'}</p>
+          <div class="field">조건 순서 (24가지 · 균형 라틴방격 6묶음)
+            <div class="orders"><button type="button" class="ord auto${order === 'auto' ? ' on' : ''}" data-admin="order" data-v="auto"><b>자동 배정</b><span>${central ? '시트에서 배정' : `이 PC 다음 순서: ${autoOrder} (${CFG.ORDERS[autoOrder].map((c) => 'C' + c).join(' → ')})`}</span><small>권장</small></button></div>
+            <details class="ord-manual"${order !== 'auto' ? ' open' : ''}><summary>순서 직접 고르기${order !== 'auto' ? ` · 선택: <b>${esc(order)}</b>` : ''}</summary>
+              <div class="ord-grid">${orderBlocks().map((blk) => blk.map((k) => `<button type="button" class="ord small${order === k ? ' on' : ''}" data-admin="order" data-v="${k}"><b>${k}</b><span>${CFG.ORDERS[k].join('→')}</span><small>${counts[k] ? `이 PC ${counts[k]}명` : '&nbsp;'}</small></button>`).join('')).join('')}</div>
+              <p class="hint">한 줄(같은 글자 4개)이 균형 라틴방격 하나예요. 중단된 참가자를 대신할 때처럼 꼭 필요할 때만 고르세요.</p>
+            </details>
+            <p class="hint">${central ? '자동 배정은 시트가 모든 PC를 통틀어 24가지 순서를 한 번씩 배정해요. 한 줄(4가지)을 다 쓴 뒤 다음 줄로 넘어가서 4명마다 순서 균형이 맞아요. 여러 팀원이 동시에 진행해도 코드와 순서가 겹치지 않아요.' : '시트에 연결되지 않아 이 PC 안에서만 코드와 순서를 정해요. 여러 PC에서 동시에 진행하면 코드와 순서가 겹칠 수 있어요.'}</p>
           </div>
           <button class="btn primary" data-admin="start" id="adm-start">참가자 실험 시작</button>
           <span id="adm-start-msg" class="hint"></span>
@@ -1107,10 +1198,10 @@
           <div class="admin-exports"><button class="btn ghost small" data-admin="exp-trials">trials.csv</button><button class="btn ghost small" data-admin="exp-participants">participants.csv</button><button class="btn ghost small" data-admin="exp-events">events.csv</button><button class="btn ghost small" data-admin="exp-json">전체 JSON</button></div></div>
         <table class="tbl"><thead><tr><th>코드</th><th>순서</th><th>상태</th><th>진행</th><th>시작</th><th>선별</th><th>저장</th><th></th></tr></thead><tbody>
         ${rows.length ? rows.map(([key, s]) => `<tr><td>${esc(s.code)}${codeCount[s.code] > 1 ? ` <span class="warn" title="세션 ${esc(String(s.sid).slice(0, 8))}">코드 중복 · ${esc(String(s.sid).slice(0, 8))}</span>` : ''}</td><td>${s.order} (${s.orderSeq.map((c) => 'C' + c).join('→')})</td><td>${{ in_progress: '진행 중', completed: '완료', aborted: '중단' }[s.status] || s.status}</td>
-          <td>${s.trials.filter((t) => t.survey).length}/${s.orderSeq.length}${s.final ? ' + 최종' : ''}</td><td>${new Date(s.createdAt).toLocaleString('ko-KR')}</td>
+          <td>${s.trials.filter((t) => t.survey).length}/${s.orderSeq.length}${s.final ? ' + 최종' : ''}${s.withdrawnAt ? ' · <span class="warn">철회</span>' : s.debriefAt ? ' · 설명 완료' : s.final ? ' · <span class="warn">인터뷰 전</span>' : ''}</td><td>${new Date(s.createdAt).toLocaleString('ko-KR')}</td>
           <td>${s.screening && s.screening.no_subscription_experience ? '<span class="warn">구독 경험 없음</span>' : ''}</td>
           <td class="store-cell" id="store-${s.sid}">${storeCellHTML(s)}</td>
-          <td class="tbl-act">${s.rev ? `<button class="btn ghost small" data-admin="resync" data-v="${esc(key)}">다시 저장</button>` : ''}${s.status !== 'completed' ? `<button class="btn ghost small" data-admin="resume" data-v="${esc(key)}">이어하기</button>` : ''}<button class="btn ghost small" data-admin="dl" data-v="${esc(key)}">내려받기</button><button class="btn ghost small danger" data-admin="del" data-v="${esc(key)}">삭제</button></td></tr>`).join('') : '<tr><td colspan="8" class="muted">아직 기록이 없어요.</td></tr>'}
+          <td class="tbl-act">${s.rev ? `<button class="btn ghost small" data-admin="resync" data-v="${esc(key)}">다시 저장</button>` : ''}${s.status !== 'completed' ? `<button class="btn ghost small" data-admin="resume" data-v="${esc(key)}">이어하기</button>` : s.final && !s.debriefAt ? `<button class="btn ghost small" data-admin="resume" data-v="${esc(key)}">${s.interviewAt ? '사후 설명' : '인터뷰'} 이어하기</button>` : ''}<button class="btn ghost small" data-admin="dl" data-v="${esc(key)}">내려받기</button><button class="btn ghost small danger" data-admin="del" data-v="${esc(key)}">삭제</button></td></tr>`).join('') : '<tr><td colspan="8" class="muted">아직 기록이 없어요.</td></tr>'}
         </tbody></table>
         <p class="hint">기록은 항상 이 브라우저(localStorage)에 먼저 저장되고, 단계마다 Google 시트와 백업 폴더로 복사돼요. 시트 저장이 실패하면 30초마다 다시 보내요. 브라우저 데이터를 지우지 마세요. 과업 중 진행자 메뉴(완료하지 못함 기록 · 중단): Ctrl + Shift + X</p>
         <button class="btn ghost small danger" data-admin="wipe">전체 기록 삭제</button>
@@ -1137,8 +1228,10 @@
       if (btn) btn.disabled = true; if (msg) msg.textContent = '시트에서 참가자 코드를 받는 중…';
       try {
         const j = await postSheets({ action: 'register', key: sheetsKey(), study: CFG.STUDY_ID, sid, order: want, client: `${innerWidth}x${innerHeight}` }, 15000);
-        if (!j.code || !CFG.ORDERS[j.order]) throw new Error(j.error || '발급 응답 오류');
-        code = j.code; order = j.order; assignment = j.assignment === 'manual' ? 'manual' : 'auto'; assignN = j.n;
+        const got = CFG.ORDERS[j.order] ? j.order : LEGACY_ORDER[j.order];
+        if (!j.code || !got) throw new Error(j.error || '발급 응답 오류');
+        if (!j.version || j.version < SERVER_MIN_VERSION) console.warn('시트 스크립트가 예전 버전이라 순서를 묶음 A(A1~A4)에서만 배정해요. Code.gs를 다시 배포해 주세요.', j.version);
+        code = j.code; order = got; assignment = j.assignment === 'manual' ? 'manual' : 'auto'; assignN = j.n;
       } catch (e) {
         const msgText = /unknown_action/.test(e.message) ? '시트 스크립트가 예전 버전이라 코드를 발급하지 못했어요.' : `시트에 연결하지 못했어요 (${e.message}).`;
         if (!confirm(`${msgText}\n임시 코드로 시작할까요? 임시 코드는 X로 시작하고 다른 PC와 겹치지 않아요. 기록은 나중에 시트로 다시 보내져요.`)) { starting = false; if (btn) btn.disabled = false; if (msg) msg.textContent = ''; return; }
@@ -1152,10 +1245,8 @@
     }
     if (!order) {
       // 시트에서 받지 못했을 때: 이 PC 안의 블록에서 배정
-      const auto = peekOrder();
-      order = want || auto;
-      if (DB.queue[0] === order) DB.queue.shift();
-      else { const i = DB.queue.indexOf(order); if (i >= 0) DB.queue.splice(i, 1); }
+      order = want || peekOrder();
+      takeOrder(order);
       assignment = (want ? 'manual' : 'auto') + (sheetsOn() ? '-offline' : '-local');
     }
     S = {
@@ -1182,6 +1273,11 @@
     if (cmd === 'exit-preview') { RT = null; S = null; VIEW = { stage: 'admin' }; render(); return; }
     if (cmd === 'resume') {
       S = DB.sessions[v];
+      if (S.final && !S.debriefAt) {
+        FORM = {}; history.pushState({ s: true }, '');
+        setStage(S.interviewAt ? 'debrief' : 'interview');
+        return;
+      }
       const last = curTrial();
       // 과업은 끝났고 조건 직후 설문만 남았으면, 과업을 다시 하지 않고 그 설문 처음부터 이어 간다(학습 효과 방지).
       if (last && last.metrics && !last.survey) {
@@ -1236,7 +1332,7 @@
   }
   function abortToAdmin() {
     if (RT) { log('aborted'); RT.trial.aborted = true; persistRT(); RT = null; }
-    if (S && !S.preview) { S.status = 'aborted'; persist(S, 'aborted'); }
+    if (S && !S.preview && S.status !== 'completed') { S.status = 'aborted'; persist(S, 'aborted'); }
     S = null; VIEW = { stage: 'admin' }; render();
   }
 
@@ -1262,6 +1358,10 @@
       };
       for (const [k] of N_SCREENS) { const x = f[k] || {}; r[`N1_${k}`] = x.N1 || ''; r[`N2_${k}`] = x.N2 || ''; r[`N3_${k}`] = x.N3 || ''; }
       r.N4 = f.N4 || '';
+      const iv = s.interview || {};
+      r.interview_probe = iv.probe || '';
+      for (const id of ['I1', 'I2', 'I3', 'I4', 'I5']) r[`interview_${id}`] = iv[id] || '';
+      r.interview_at = s.interviewAt || ''; r.debriefed_at = s.debriefAt || ''; r.withdrawn = s.withdrawnAt ? 1 : 0;
       return r;
     });
   }

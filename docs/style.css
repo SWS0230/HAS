@@ -228,3 +228,21 @@ textarea:focus, input:focus { outline: 2px solid var(--st-brand); outline-offset
 .op-sec { border-top: 1px solid var(--st-line); padding-top: 14px; display: flex; flex-direction: column; gap: 8px; }
 .op-sec .hint { margin: 0; }
 .op-sec .form-error:empty { display: none; }
+
+/* 2026-12-02: 24가지 순서 직접 고르기, 최종 인터뷰, 사후 설명 */
+.orders .ord.auto { grid-column: 1 / -1; }
+.ord-manual { margin-top: 10px; border: 1px solid var(--st-line); border-radius: 8px; padding: 10px 12px; background: var(--st-surface); }
+.ord-manual summary { cursor: pointer; font-size: 13px; color: var(--st-muted); }
+.ord-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 10px 0 6px; }
+.ord.small { padding: 7px 9px; gap: 2px; font-size: 12px; }
+.ord.small span { font-variant-numeric: tabular-nums; letter-spacing: .5px; }
+.ord.small small { font-size: 11px; }
+.iv-guide .muted { font-size: 14px; }
+.iv-tbl td, .iv-tbl th { padding: 8px 6px; }
+.iv-tbl td:nth-child(n+3):nth-child(-n+5) { font-variant-numeric: tabular-nums; text-align: center; }
+.iv-tbl th:nth-child(n+3):nth-child(-n+5) { text-align: center; }
+.debrief ul.plain ul { margin: 6px 0 6px; padding-left: 18px; line-height: 1.7; color: var(--st-muted); }
+.debrief li { margin-bottom: 6px; }
+.debrief-ask { background: var(--st-brand-soft); border-color: transparent; }
+.study-actions .btn.ghost.small { margin-right: auto; }
+@media (max-width: 640px) { .ord-grid { grid-template-columns: repeat(2, 1fr); } .iv-tbl { font-size: 12px; } }

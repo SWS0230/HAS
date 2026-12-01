@@ -86,6 +86,14 @@ def participant_rows(sessions):
             x = f.get(k) or {}
             r[f"N1_{k}"], r[f"N2_{k}"], r[f"N3_{k}"] = x.get("N1", ""), x.get("N2", ""), x.get("N3", "")
         r["N4"] = f.get("N4", "")
+        # 최종 인터뷰(진행자 메모)와 사후 설명, 기록 사용 철회(2026-12-02~)
+        iv = s.get("interview") or {}
+        r["interview_probe"] = iv.get("probe", "")
+        for k in ("I1", "I2", "I3", "I4", "I5"):
+            r[f"interview_{k}"] = iv.get(k, "")
+        r["interview_at"] = s.get("interviewAt") or ""
+        r["debriefed_at"] = s.get("debriefAt") or ""
+        r["withdrawn"] = 1 if s.get("withdrawnAt") else 0
         out.append(r)
     return out
 
