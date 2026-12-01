@@ -15,7 +15,7 @@
  *   - 형식·크기 검사를 통과하지 못한 요청은 거절한다.
  */
 
-var SCRIPT_VERSION = '2026-12-02.1'; // 웹(docs/app.js)의 SERVER_MIN_VERSION과 맞춘다
+var SCRIPT_VERSION = '2026-12-02.2'; // 웹(docs/app.js)의 SERVER_MIN_VERSION과 맞춘다
 var SHEET_NAMES = ['assign', 'sessions', 'participants', 'trials', 'events', 'ping'];
 // 조건 순서 24가지(4!)를 균형 라틴방격 6개 묶음으로 나눈 이름. docs/config.js의 ORDERS와 이름이 같아야 한다.
 var ORDER_BLOCKS = [
@@ -54,6 +54,8 @@ function doPost(e) {
   if (!lock.tryLock(30000)) return json_({ ok: false, error: 'busy' });
   try {
     if (body.action === 'ping') return json_(ping_());
+    if (body.action === 'admin_status') return json_(adminCheck_(body) || adminStatus_());
+    if (body.action === 'admin_reset') return json_(adminCheck_(body) || adminReset_(body));
     if (body.action === 'register') return json_(register_(body));
     if (body.action === 'save') return json_(save_(body));
     return json_({ ok: false, error: 'unknown_action' });
@@ -145,25 +147,95 @@ function shuffle_(a) {
 }
 
 /**
- * (직접 실행) 예비실험이 끝나고 본실험을 P01부터 다시 시작할 때 한 번 실행한다.
+ * (직접 실행) 본실험을 P01부터 시작하기 직전에 한 번 실행한다. 진행자 컴퓨터에서 관리자 요청(admin_reset)으로도 실행할 수 있다.
  *  - 코드 번호와 순서 배정을 처음으로 되돌린다(다음 참가자 P01, 24가지 순서 새 바퀴).
  *  - 지금까지의 assign, sessions, participants, trials, events 탭은 지우지 않고 이름 뒤에 '_old_날짜시각'을 붙여 보관한다.
- *    그래서 예비실험의 P01과 본실험의 P01이 같은 탭에 섞이지 않는다(코드 중복이 생기지 않음).
- *  - Drive의 원본 JSON은 파일 이름에 세션 ID가 들어 있어 겹치지 않으므로 그대로 둔다.
+ *  - Drive 원본 폴더(HAS_raw_backup)에 있던 JSON 파일은 그 안의 'old_날짜시각' 폴더로 옮긴다.
+ *    분석은 이 폴더의 파일로 하므로, 시험 기록과 본실험 기록이 섞이지 않게 한다.
+ *  - 아무것도 지우지 않는다. 잘못 실행했으면 보관된 탭·폴더에서 되살릴 수 있다.
  */
 function resetAssignments() {
+  var r = resetCore_('editor');
+  Logger.log('코드 발급을 초기화했어요. 다음 참가자는 P01이에요. 예전 탭은 _old_' + r.stamp + ', Drive 파일 ' + r.movedFiles + '개는 old_' + r.stamp + ' 폴더에 보관했어요.');
+  return r;
+}
+
+function resetCore_(by) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var stamp = Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyyMMdd_HHmm');
+  var stamp = Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyyMMdd_HHmmss');
+  var archived = {};
   ['assign'].concat(DATA_SHEETS).forEach(function (name) {
     var sh = ss.getSheetByName(name);
-    if (sh) sh.setName(name + '_old_' + stamp);
+    if (sh) { archived[name] = Math.max(0, sh.getLastRow() - 1); sh.setName(name + '_old_' + stamp); }
     ss.insertSheet(name);
   });
+  var moved = archiveRaw_(stamp);
   var props = PropertiesService.getScriptProperties();
   props.deleteProperty('CODE_SEQ');
   props.deleteProperty('ORDER_QUEUE');
   props.deleteProperty('ORDER_CYCLE');
-  Logger.log('코드 발급을 초기화했어요. 다음 참가자는 P01이에요. 예전 탭은 이름 뒤에 _old_' + stamp + '를 붙여 보관했어요.');
+  sheet_(ss, 'admin_log').appendRow([new Date().toISOString(), 'reset', by, stamp, JSON.stringify(archived), moved]);
+  return { ok: true, stamp: stamp, archivedRows: archived, movedFiles: moved, version: SCRIPT_VERSION };
+}
+
+/** Drive 원본 폴더 바로 아래의 파일을 old_날짜시각 하위 폴더로 옮긴다. 옮긴 파일 수를 돌려준다. */
+function archiveRaw_(stamp) {
+  var folder = rawFolder_();
+  var files = [];
+  var it = folder.getFiles();
+  while (it.hasNext()) files.push(it.next());
+  if (!files.length) return 0;
+  var sub = folder.createFolder('old_' + stamp);
+  files.forEach(function (f) { f.moveTo(sub); });
+  return files.length;
+}
+
+/* ───────────── 관리자 요청 (진행자 컴퓨터의 apps-script/admin.py) ─────────────
+ * 저장 키는 공개 사이트에 있으므로, 초기화 같은 관리 작업은 따로 만든 관리자 키가 있어야만 받는다.
+ * 관리자 키는 스크립트 속성 ADMIN_KEY에만 있고 레포·사이트에는 없다. setupAdminKey를 한 번 실행해 만든다.
+ */
+function setupAdminKey() {
+  var key = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+  PropertiesService.getScriptProperties().setProperty('ADMIN_KEY', key);
+  Logger.log('관리자 키(진행자 컴퓨터 레포 폴더의 .admin_key 파일에 저장): ' + key);
+  return key;
+}
+
+function adminCheck_(b) {
+  var k = PropertiesService.getScriptProperties().getProperty('ADMIN_KEY');
+  if (!k || k.length < 32) return { ok: false, error: 'admin_not_set' };
+  if (String(b.adminKey || '') !== k) return { ok: false, error: 'bad_admin_key' };
+  return null;
+}
+
+/** 초기화 전에 확인용: 탭별 행 수, 기록된 참가자 코드·상태, 다음 번호, 남은 순서 수, Drive 파일 수. 응답 내용은 돌려주지 않는다. */
+function adminStatus_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var rows = {};
+  ['assign'].concat(DATA_SHEETS).forEach(function (name) {
+    var sh = ss.getSheetByName(name);
+    rows[name] = sh ? Math.max(0, sh.getLastRow() - 1) : 0;
+  });
+  var people = [];
+  var ses = ss.getSheetByName('sessions');
+  if (ses && ses.getLastRow() > 1) {
+    var head = ses.getRange(1, 1, 1, ses.getLastColumn()).getValues()[0].map(String);
+    var ci = head.indexOf('code'), si = head.indexOf('status');
+    ses.getRange(2, 1, ses.getLastRow() - 1, ses.getLastColumn()).getValues().forEach(function (r) {
+      people.push(String(r[ci]) + ':' + String(si >= 0 ? r[si] : ''));
+    });
+  }
+  var props = PropertiesService.getScriptProperties();
+  var cycle = nonEmpty_(JSON.parse(props.getProperty('ORDER_CYCLE') || '[]'));
+  var files = 0, it = rawFolder_().getFiles();
+  while (it.hasNext()) { it.next(); files++; }
+  return { ok: true, rows: rows, sessions: people, codeSeq: Number(props.getProperty('CODE_SEQ') || 0),
+    ordersLeft: cycle.reduce(function (a, blk) { return a + blk.length; }, 0), rawFiles: files, version: SCRIPT_VERSION };
+}
+
+function adminReset_(b) {
+  if (b.confirm !== 'RESET_FOR_MAIN') return { ok: false, error: 'confirm_required' };
+  return resetCore_('admin');
 }
 
 function save_(b) {

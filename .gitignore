@@ -12,3 +12,6 @@ all_sessions_*.json
 trials_*.csv
 participants_*.csv
 events_*.csv
+
+# Apps Script 관리자 키 (공개 레포에 올리지 않음)
+.admin_key
