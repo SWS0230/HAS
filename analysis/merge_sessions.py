@@ -14,6 +14,7 @@
   python3 analysis/merge_sessions.py                    # data/raw/*.json → data/merged/
   python3 analysis/merge_sessions.py 파일1.json 폴더 ... -o 출력폴더
 
+본실험 시작(docs/config.js의 MAIN_START, 시트 초기화) 전에 만든 기록은 시험 기록이라 건너뛴다(--include-pre-main으로 포함).
 같은 세션(sid)이 여러 파일에 있으면(브라우저 백업, Drive 원본 등) 하나만 쓴다: 완료된 기록, 그다음 더 많이 저장된(rev) 기록.
 서로 다른 세션이 같은 참가자 코드를 쓰면 둘 다 남기고 경고한다(코드는 시트가 발급하므로 보통 생기지 않음).
 모든 CSV에 세션 ID(sid) 열이 있으므로, 같은 코드라도 sid로 구분된다. analyze_plan.py는 sid를 참가자 단위로 쓴다.
@@ -27,6 +28,25 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 N_SCREENS = ["reason", "offers", "confirm"]
+
+
+def main_start():
+    """docs/config.js의 MAIN_START(본실험 시작 = 시트 초기화 시각). 이보다 먼저 만든 기록은 시험 기록이다."""
+    import re
+    from datetime import datetime
+    m = re.search(r"MAIN_START:\s*'([^']+)'", (ROOT / "docs" / "config.js").read_text(encoding="utf-8"))
+    return datetime.fromisoformat(m.group(1)) if m else None
+
+
+def before_main(created_at, start):
+    """created_at(ISO, 끝이 Z일 수 있음)이 본실험 시작 전이면 True. 시각이 없으면 판단하지 않는다(False)."""
+    from datetime import datetime
+    if not start or not created_at:
+        return False
+    try:
+        return datetime.fromisoformat(str(created_at).replace("Z", "+00:00")) < start
+    except ValueError:
+        return False
 
 
 def load_sessions(path):
@@ -130,7 +150,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("inputs", nargs="*", help="JSON 파일 또는 폴더 (기본: data/raw)")
     ap.add_argument("-o", "--out", default=str(ROOT / "data" / "merged"), help="출력 폴더 (기본: data/merged)")
+    ap.add_argument("--include-pre-main", action="store_true", help="본실험 시작 전 시험 기록도 포함")
     args = ap.parse_args()
+    start = None if args.include_pre_main else main_start()
+    skipped = set()
 
     files = []
     for x in args.inputs or [str(ROOT / "data" / "raw")]:
@@ -144,8 +167,13 @@ def main():
         for s in load_sessions(f):
             if s.get("preview"):
                 continue
+            if before_main(s.get("createdAt"), start):
+                skipped.add(s.get("sid") or s.get("code"))
+                continue
             k = s.get("sid") or ("code:" + str(s.get("code")))
             by_sid[k] = pick(by_sid[k], s) if k in by_sid else s
+    if skipped:
+        print(f"본실험 시작({start.isoformat()}) 전 시험 기록 {len(skipped)}개 세션을 건너뛰었어요(--include-pre-main으로 포함).")
     sessions = sorted(by_sid.values(), key=lambda s: (str(s.get("code")), s.get("createdAt") or ""))
     codes = {}
     for s in sessions:

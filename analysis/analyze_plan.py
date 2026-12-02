@@ -40,7 +40,8 @@
   python3 analysis/analyze_plan.py -i 폴더 -o 폴더 --exclude P01,P02
   python3 analysis/analyze_plan.py --self-test           # 통계 함수 자체 점검
 
-참가자 제외: screen_no_experience = 1(구독 경험 없음)과 withdrawn = 1(사후 설명에서 기록 사용 철회)은 자동으로 뺀다. 예비실험 참가자 등은 --exclude로 뺀다
+참가자 제외: screen_no_experience = 1(구독 경험 없음), withdrawn = 1(사후 설명에서 기록 사용 철회),
+created_at이 본실험 시작(docs/config.js MAIN_START) 전인 시험 기록은 자동으로 뺀다. 예비실험 참가자 등은 --exclude로 뺀다
 (참가자 코드 또는 세션 ID 앞부분, 쉼표로 구분).
 표준 라이브러리만 쓴다(Python 3.8 이상).
 """
@@ -54,6 +55,8 @@ import zlib
 from collections import Counter, OrderedDict
 from itertools import combinations
 from pathlib import Path
+from datetime import datetime
+import re
 
 ROOT = Path(__file__).resolve().parent.parent
 CONDS = ["C1", "C2", "C3", "C4"]
@@ -269,6 +272,22 @@ def unit(r):
     return r.get("sid") or r["participant"]
 
 
+def main_start():
+    """docs/config.js의 MAIN_START(본실험 시작 = 시트 초기화 시각). 이보다 먼저 만든 기록은 시험 기록이다."""
+    m = re.search(r"MAIN_START:\s*'([^']+)'", (ROOT / "docs" / "config.js").read_text(encoding="utf-8"))
+    return datetime.fromisoformat(m.group(1)) if m else None
+
+
+def before_main(created_at, start):
+    """created_at(ISO, 끝이 Z일 수 있음)이 본실험 시작 전이면 True. 시각이 없으면 판단하지 않는다(False)."""
+    if not start or not created_at:
+        return False
+    try:
+        return datetime.fromisoformat(str(created_at).replace("Z", "+00:00")) < start
+    except ValueError:
+        return False
+
+
 def label(r):
     return f"{r['participant']}({str(r.get('sid') or '')[:8]})" if r.get("sid") else r["participant"]
 
@@ -286,7 +305,11 @@ def load(indir, exclude, allow_dup=False):
     for r in rows:
         if hit(r):
             drop.add(unit(r)); why[unit(r)] = (label(r), "--exclude")
+    start = main_start()
     for p in parts:
+        if before_main(p.get("created_at"), start):
+            drop.add(unit(p)); why[unit(p)] = (label(p), "본실험 시작 전 기록")
+            continue
         if p.get("screen_no_experience") == "1":
             drop.add(unit(p)); why[unit(p)] = (label(p), "구독 경험 없음")
         if p.get("withdrawn") == "1":

@@ -8,7 +8,7 @@
   const CFG = window.STUDY_CONFIG;
   const SVC = CFG.SERVICE;
   const LS_KEY = 'streamon_cancel_study_v1';
-  const APP_VERSION = '2026-12-02.1';
+  const APP_VERSION = '2026-12-02.2';
   const SERVER_MIN_VERSION = '2026-12-02.1'; // apps-script/Code.gs의 SCRIPT_VERSION이 이보다 낮으면 경고
   const app = document.getElementById('app');
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -111,7 +111,7 @@
     syncBusy = true;
     try {
       for (const s of Object.values(DB.sessions)) {
-        if (!s.sync || s.sync.okRev === (s.rev || 0)) continue;
+        if (preMain(s) || !s.sync || s.sync.okRev === (s.rev || 0)) continue;
         const payload = sheetsPayload(s);
         const rev = payload.rev;
         s.sync.lastTry = new Date().toISOString();
@@ -193,7 +193,10 @@
       })();
     });
   }
-  const pendingSync = () => sheetsOn() && Object.values(DB.sessions).some((s) => s.sync && s.sync.okRev !== (s.rev || 0));
+  // 본실험 시작(CFG.MAIN_START, 시트 초기화) 전에 만든 기록: 시트로 보내지 않고 CSV에서도 뺀다.
+  const MAIN_T = CFG.MAIN_START ? Date.parse(CFG.MAIN_START) : NaN;
+  const preMain = (s) => !!s && !Number.isNaN(MAIN_T) && !(Date.parse(s.createdAt) >= MAIN_T);
+  const pendingSync = () => sheetsOn() && Object.values(DB.sessions).some((s) => !preMain(s) && s.sync && s.sync.okRev !== (s.rev || 0));
 
   async function persist(s, reason) {
     if (!s || s.preview) return { local: false };
@@ -206,7 +209,7 @@
   }
   function storeState(s) {
     const rev = s.rev || 0;
-    const sheet = !sheetsOn() ? 'off' : s.sync && s.sync.okRev === rev ? 'ok' : s.sync && s.sync.err ? 'error' : 'pending';
+    const sheet = preMain(s) ? 'pre' : !sheetsOn() ? 'off' : s.sync && s.sync.okRev === rev ? 'ok' : s.sync && s.sync.err ? 'error' : 'pending';
     const local = DIR_PERM !== 'granted' && !(s.local && s.local.okRev === rev) ? 'off' : s.local && s.local.okRev === rev ? 'ok' : s.local && s.local.err ? 'error' : 'pending';
     return { sheet, local };
   }
@@ -214,7 +217,7 @@
     const st = storeState(s);
     const t = (iso) => (iso ? new Date(iso).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) : '');
     const sy = s.sync || {}, lo = s.local || {};
-    const sheet = { ok: () => `<span class="ok">✓ ${t(sy.okAt)}</span>`, pending: () => '<span class="muted">보내는 중</span>', error: () => `<span class="warn" title="${esc(sy.err)}">재시도 대기 · ${esc(sy.err)}</span>`, off: () => '<span class="muted">미설정</span>' }[st.sheet]();
+    const sheet = { ok: () => `<span class="ok">✓ ${t(sy.okAt)}</span>`, pending: () => '<span class="muted">보내는 중</span>', error: () => `<span class="warn" title="${esc(sy.err)}">재시도 대기 · ${esc(sy.err)}</span>`, off: () => '<span class="muted">미설정</span>', pre: () => '<span class="muted">본실험 전 기록 · 보내지 않음</span>' }[st.sheet]();
     const local = { ok: () => `<span class="ok">✓ ${t(lo.okAt)}</span>`, pending: () => '<span class="muted">저장 중</span>', error: () => `<span class="warn" title="${esc(lo.err)}">실패</span>`, off: () => '<span class="muted">미설정</span>' }[st.local]();
     return `${sheet}${s.sync && s.sync.dupCode ? ' <span class="warn">코드 중복</span>' : ''}<br><small>폴더 ${local}</small>`;
   }
@@ -1134,7 +1137,7 @@
   const LEGACY_ORDER = { A: 'A1', B: 'A2', C: 'A3', D: 'A4' };
   function orderCounts() {
     const c = Object.fromEntries(Object.keys(CFG.ORDERS).map((k) => [k, 0]));
-    Object.values(DB.sessions).forEach((s) => { if (s.status !== 'aborted' && c[s.order] !== undefined) c[s.order]++; });
+    Object.values(DB.sessions).forEach((s) => { if (!preMain(s) && s.status !== 'aborted' && c[s.order] !== undefined) c[s.order]++; });
     return c;
   }
   function storeCardHTML() {
@@ -1194,15 +1197,16 @@
       </section>
       ${storeCardHTML()}
       <section class="card">
-        <div class="admin-row"><h2>참가자 기록 (${rows.length}명)</h2>
+        <div class="admin-row"><h2>참가자 기록 (${rows.filter(([, s]) => !preMain(s)).length}명${rows.some(([, s]) => preMain(s)) ? ` · 본실험 전 ${rows.filter(([, s]) => preMain(s)).length}건` : ''})</h2>
           <div class="admin-exports"><button class="btn ghost small" data-admin="exp-trials">trials.csv</button><button class="btn ghost small" data-admin="exp-participants">participants.csv</button><button class="btn ghost small" data-admin="exp-events">events.csv</button><button class="btn ghost small" data-admin="exp-json">전체 JSON</button></div></div>
         <table class="tbl"><thead><tr><th>코드</th><th>순서</th><th>상태</th><th>진행</th><th>시작</th><th>선별</th><th>저장</th><th></th></tr></thead><tbody>
         ${rows.length ? rows.map(([key, s]) => `<tr><td>${esc(s.code)}${codeCount[s.code] > 1 ? ` <span class="warn" title="세션 ${esc(String(s.sid).slice(0, 8))}">코드 중복 · ${esc(String(s.sid).slice(0, 8))}</span>` : ''}</td><td>${s.order} (${s.orderSeq.map((c) => 'C' + c).join('→')})</td><td>${{ in_progress: '진행 중', completed: '완료', aborted: '중단' }[s.status] || s.status}</td>
           <td>${s.trials.filter((t) => t.survey).length}/${s.orderSeq.length}${s.final ? ' + 최종' : ''}${s.withdrawnAt ? ' · <span class="warn">철회</span>' : s.debriefAt ? ' · 설명 완료' : s.final ? ' · <span class="warn">인터뷰 전</span>' : ''}</td><td>${new Date(s.createdAt).toLocaleString('ko-KR')}</td>
           <td>${s.screening && s.screening.no_subscription_experience ? '<span class="warn">구독 경험 없음</span>' : ''}</td>
           <td class="store-cell" id="store-${s.sid}">${storeCellHTML(s)}</td>
-          <td class="tbl-act">${s.rev ? `<button class="btn ghost small" data-admin="resync" data-v="${esc(key)}">다시 저장</button>` : ''}${s.status !== 'completed' ? `<button class="btn ghost small" data-admin="resume" data-v="${esc(key)}">이어하기</button>` : s.final && !s.debriefAt ? `<button class="btn ghost small" data-admin="resume" data-v="${esc(key)}">${s.interviewAt ? '사후 설명' : '인터뷰'} 이어하기</button>` : ''}<button class="btn ghost small" data-admin="dl" data-v="${esc(key)}">내려받기</button><button class="btn ghost small danger" data-admin="del" data-v="${esc(key)}">삭제</button></td></tr>`).join('') : '<tr><td colspan="8" class="muted">아직 기록이 없어요.</td></tr>'}
+          <td class="tbl-act">${preMain(s) ? '' : s.rev ? `<button class="btn ghost small" data-admin="resync" data-v="${esc(key)}">다시 저장</button>` : ''}${preMain(s) ? '' : s.status !== 'completed' ? `<button class="btn ghost small" data-admin="resume" data-v="${esc(key)}">이어하기</button>` : s.final && !s.debriefAt ? `<button class="btn ghost small" data-admin="resume" data-v="${esc(key)}">${s.interviewAt ? '사후 설명' : '인터뷰'} 이어하기</button>` : ''}<button class="btn ghost small" data-admin="dl" data-v="${esc(key)}">내려받기</button><button class="btn ghost small danger" data-admin="del" data-v="${esc(key)}">삭제</button></td></tr>`).join('') : '<tr><td colspan="8" class="muted">아직 기록이 없어요.</td></tr>'}
         </tbody></table>
+        ${rows.some(([, s]) => preMain(s)) ? `<p class="hint warn">'본실험 전 기록'은 본실험 시작(시트 초기화, ${esc(new Date(MAIN_T).toLocaleString('ko-KR'))}) 전에 만든 시험 기록이에요. 시트로 보내지 않고 CSV 내보내기에서도 빠져요. 필요 없으면 '전체 기록 삭제'나 각 줄의 '삭제'로 지워도 돼요.</p>` : ''}
         <p class="hint">기록은 항상 이 브라우저(localStorage)에 먼저 저장되고, 단계마다 Google 시트와 백업 폴더로 복사돼요. 시트 저장이 실패하면 30초마다 다시 보내요. 브라우저 데이터를 지우지 마세요. 과업 중 진행자 메뉴(완료하지 못함 기록 · 중단): Ctrl + Shift + X</p>
         <button class="btn ghost small danger" data-admin="wipe">전체 기록 삭제</button>
       </section>
@@ -1272,6 +1276,7 @@
     }
     if (cmd === 'exit-preview') { RT = null; S = null; VIEW = { stage: 'admin' }; render(); return; }
     if (cmd === 'resume') {
+      if (preMain(DB.sessions[v])) { alert('본실험 시작 전에 만든 시험 기록이라 이어할 수 없어요. 새 참가자로 시작해 주세요.'); return; }
       S = DB.sessions[v];
       if (S.final && !S.debriefAt) {
         FORM = {}; history.pushState({ s: true }, '');
@@ -1298,7 +1303,7 @@
       return;
     }
     if (cmd === 'dl') { exportSession(DB.sessions[v]); return; }
-    if (cmd === 'resync') { const s = DB.sessions[v]; if (s) { if (s.sync) s.sync.okRev = -1; if (s.local) s.local.okRev = -1; backupLocal(s).then(() => flushSync()); refreshStoreCells(s); } return; }
+    if (cmd === 'resync') { const s = DB.sessions[v]; if (s && !preMain(s)) { if (s.sync) s.sync.okRev = -1; if (s.local) s.local.okRev = -1; backupLocal(s).then(() => flushSync()); refreshStoreCells(s); } return; }
     if (cmd === 'sheet-save') {
       setSyncSettings({ endpoint: document.getElementById('sheet-url').value.trim(), key: document.getElementById('sheet-key').value.trim() });
       render(); flushSync(); return;
@@ -1323,7 +1328,7 @@
     if (cmd === 'dir-regrant') { regrantDir().then(render).catch((e) => alert('권한을 받지 못했어요: ' + e.message)); return; }
     if (cmd === 'del') { if (confirm(`${DB.sessions[v] ? DB.sessions[v].code : v} 기록을 이 브라우저에서 삭제할까요? (시트에 저장된 기록은 지워지지 않아요)`)) { const s = DB.sessions[v]; DB.deleted = [...(DB.deleted || []), s.sid]; delete DB.sessions[v]; saveDB(); render(); } return; }
     if (cmd === 'wipe') { if (confirm('이 브라우저의 모든 참가자 기록을 삭제할까요? 시트에 저장된 기록은 지워지지 않아요. 먼저 전체 JSON을 내보냈는지 확인하세요.') && confirm('정말 삭제할까요? 되돌릴 수 없어요.')) { DB = { sessions: {}, queue: [], seq: 0, deleted: [...(DB.deleted || []), ...Object.values(DB.sessions).map((s) => s.sid)] }; try { localStorage.setItem(LS_KEY, JSON.stringify(DB)); } catch (e) { /* ignore */ } render(); } return; }
-    const all = Object.values(DB.sessions);
+    const all = Object.values(DB.sessions).filter((s) => !preMain(s)); // CSV는 본실험 기록만. 전체 JSON(DB)에는 모두 남는다.
     const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '');
     if (cmd === 'exp-trials') download(`trials_${stamp}.csv`, toCSV(trialRows(all)));
     if (cmd === 'exp-participants') download(`participants_${stamp}.csv`, toCSV(participantRows(all)));
